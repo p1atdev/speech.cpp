@@ -207,6 +207,7 @@ speech_family(sortformer
 # moves a value by a unit in its last place. GCC fuses across statements by default and Clang within one; MSVC's
 # /fp:precise does not fuse.
 if (NOT MSVC)
+    set_source_files_properties(src/families/irodori-tts/sref.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
     set_source_files_properties(src/common/sortformer-cache.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
     if (TARGET sortformer)
         target_compile_options(sortformer PRIVATE -ffp-contract=off)

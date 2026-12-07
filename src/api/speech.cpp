@@ -559,6 +559,11 @@ speech_status speech_voice_add(speech_model * model, const char * name, const ch
         }
         if (!*name) throw ApiError(SPEECH_ERROR_INVALID_ARGUMENT, "the voice's name is empty; give the voice a name", "name");
         std::lock_guard<std::mutex> lock(model->busy);
+        if (model->engine->reserves_voice_name(name)) {
+            throw ApiError(SPEECH_ERROR_INVALID_ARGUMENT,
+                           std::string(name) + " uses a reserved dynamic voice prefix; give the voice another name",
+                           "name");
+        }
         if (model->has_voice(name)) {
             throw ApiError(SPEECH_ERROR_INVALID_ARGUMENT, std::string(name) + " is already a voice of " + file.identity.name + "; give the voice another name",
                            "name");

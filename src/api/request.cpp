@@ -102,7 +102,7 @@ void check(const speech_request & request, speech_option option, speech_type typ
     }
     if (option == SPEECH_OPT_VOICE) {
         const std::string & voice = std::get<std::string>(value);
-        if (!request.model->has_voice(voice)) {
+        if (!request.model->has_voice(voice) && !request.model->engine->has_dynamic_voice(voice)) {
             if (const Lack * lack = file.lack(option, voice)) throw ApiError(SPEECH_ERROR_OUT_OF_RANGE, lack->message, name);
             std::vector<std::string> names;
             for (const VoiceInfo & v : file.described.voices) names.push_back(v.name);

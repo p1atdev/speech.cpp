@@ -366,6 +366,17 @@ public:
      */
     virtual std::string add_voice(const std::string & name, const std::string & path);
 
+    /**
+     * Whether `name` is a dynamic voice resolved on demand (e.g. "sref:<seed>").
+     * An engine that claims a prefix throws Error if the specification is malformed or out of range.
+     * Note: called from speech_request_set_string() without holding model->busy, concurrently with
+     * speak() and add_voice(); implementations must read only immutable state and remain thread-safe.
+     */
+    virtual bool has_dynamic_voice(const std::string & /*name*/) const { return false; }
+
+    /** Whether `name` uses a reserved dynamic-voice prefix and cannot be passed to speech_voice_add(). */
+    virtual bool reserves_voice_name(const std::string & /*name*/) const { return false; }
+
     /** Runs a short request of the model's task, so that a GPU compiles its kernels before the first request. */
     virtual void warm_up() = 0;
 

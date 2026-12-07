@@ -96,13 +96,13 @@ void answer_speech(std::shared_ptr<Served> served, const httplib::Request & req,
     }
     job->text = std::move(asked.input);
     job->options = asked.options;
-    char name[256];
-    std::snprintf(name, sizeof name, "voice %s, seed %lld", voice.c_str(), (long long) seed.value_or(-1));
+    const std::string voice_label = voice.size() > 80 ? voice.substr(0, 77) + "..." : voice;
+    const std::string log_name = "voice " + voice_label + ", seed " + std::to_string((long long) seed.value_or(-1));
     job->method = req.method;
     job->path = req.path;
     job->client = req.remote_addr;
     const uint64_t ticket = served->turns().take();
-    std::thread(synthesize, job, std::ref(served->turns()), ticket, std::string(name)).detach();
+    std::thread(synthesize, job, std::ref(served->turns()), ticket, log_name).detach();
     const LogLine log_line(*job);
 
     // A wav is sent whole, so it waits for the end; a stream waits until the library has begun a request's work, so

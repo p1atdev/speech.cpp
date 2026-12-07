@@ -182,6 +182,17 @@ int run_voice(const CommandLine & line, FILE *) {
 }
 
 /** An option's declaration in one line: its type, whether it is required or its default, its range or choices. */
+bool has_sref_meta(const speech_model_info * m) {
+    for (size_t i = 0; i < speech_model_info_meta_count(m); i++) {
+        const char * k = speech_model_info_meta_key(m, i);
+        const char * v = speech_model_info_meta_value(m, i);
+        if (k && v && std::strcmp(k, "irodori-tts.sref") == 0 && std::strcmp(v, "true") == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::string option_line(const speech_model_info * m, speech_option o) {
     static const char * types[] = {"string", "int", "float", "bool"};
     const speech_type type = speech_option_type(o);
@@ -222,7 +233,9 @@ std::string option_line(const speech_model_info * m, speech_option o) {
     const size_t choices = speech_model_info_option_choice_count(m, o);
     if (choices) out += ", one of " + list(choices, [&](size_t i) { return std::string(speech_model_info_option_choice(m, o, i)); });
     if (o == SPEECH_OPT_LANGUAGE) out += " (or auto, or a region or script of one)";
-    if (type == SPEECH_TYPE_STRING && !choices && o == SPEECH_OPT_VOICE) out += ", none until a voice is added";
+    if (type == SPEECH_TYPE_STRING && !choices && o == SPEECH_OPT_VOICE) {
+        out += has_sref_meta(m) ? ", dynamic sref:<seed> or add a voice" : ", none until a voice is added";
+    }
     out += speech_model_info_option_steers(m, o) ? "; steers" : "; checked, not used";
     return out;
 }
@@ -290,6 +303,9 @@ void print_info(const speech_model_info * m, bool meta, FILE * out) {
         } else {
             row("voice files", std::string("yes, of the codec ") + speech_model_info_voice_codec(m) +
                                    (speech_model_info_voice_recordings(m) ? "; a WAVE file is added as a voice too" : "; made with speech voice"));
+        }
+        if (has_sref_meta(m)) {
+            row("sref voices", "yes, dynamic sref:<seed> and sref:<s1>:<w1>,<s2>:<w2>[?t=<temp>]");
         }
         row("text", "at most " + std::to_string(speech_model_info_max_text_tokens(m)) + " tokens");
     }
@@ -375,8 +391,14 @@ void require_options(const std::string & path, const CommandLine & line) {
             for (size_t v = 0; v < speech_model_info_voice_count(m); v++) voices += (voices.empty() ? "" : ", ") + std::string(speech_model_info_voice_name(m, v));
             for (const auto & added : line.loading(false).voices) voices += (voices.empty() ? "" : ", ") + added.first;
             message += " NAME: ";
-            if (!voices.empty()) message += "one of its voices (" + voices + ")";
-            if (speech_model_info_voice_files(m)) message += (voices.empty() ? "" : " or ") + std::string("one added with --add-voice NAME=FILE");
+            std::vector<std::string> ways;
+            if (!voices.empty()) ways.push_back("one of its voices (" + voices + ")");
+            if (speech_model_info_voice_files(m)) ways.push_back("one added with --add-voice NAME=FILE");
+            if (has_sref_meta(m)) ways.push_back("a dynamic sref voice (sref:<seed>)");
+            for (size_t w = 0; w < ways.size(); w++) {
+                if (w > 0) message += (w + 1 == ways.size()) ? " or " : ", ";
+                message += ways[w];
+            }
         } else {
             message += "; `speech info " + line.args[0] + "` says what it takes";
         }

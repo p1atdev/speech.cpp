@@ -116,13 +116,9 @@ Voice Synthesizer::voice_from_sref_latent(const std::vector<float> & u) {
     if (!sref_decoder_) {
         throw Error(Fault::InvalidArgument, model_->path() + " does not hold the sref bottleneck decoder and prior", "voice");
     }
-    Graph g;
-    ggml_tensor * state = sref_decoder_->build(g, u);
-    g.output(state);
-    g.compute(backend_, allocr_);
     Voice v;
-    v.speaker = Graph::read(state);
-    v.speaker_tokens = (int) state->ne[1];
+    v.speaker = sref_decoder_->decode(u);
+    v.speaker_tokens = sref_decoder_->num_tokens();
     return v;
 }
 

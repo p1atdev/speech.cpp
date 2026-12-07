@@ -1,13 +1,34 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <utility>
 #include <vector>
 
-#include "graph.h"
 #include "model-file.h"
 
 namespace irodori {
+
+/** Maximum number of seed entries permitted in a single dynamic sref blend specification. */
+constexpr size_t kMaxSrefBlendSeeds = 64;
+
+/** Parsed and normalized specification of a dynamic sref voice ("sref:<seed>" or "sref:<s1>:<w1>,<s2>:<w2>?t=<temp>"). */
+struct SrefVoiceSpec {
+    std::vector<std::pair<uint64_t, float>> seed_weights;
+    float temperature = 1.0f;
+
+    bool is_single() const { return seed_weights.size() == 1; }
+    bool operator==(const SrefVoiceSpec & other) const {
+        return temperature == other.temperature && seed_weights == other.seed_weights;
+    }
+};
+
+/**
+ * Parses a dynamic sref voice name ("sref:<seed>", "sref:<s1>:<w1>,<s2>:<w2>", optional "?t=<temp>" or "?temperature=<temp>").
+ * Normalizes single-seed weights to 1.0 and blend weights by their sum for canonical cache lookup.
+ * Throws Error(Fault::InvalidArgument / OutOfRange, ..., "voice") on invalid syntax or values.
+ */
+SrefVoiceSpec parse_sref_spec(const std::string & voice);
 
 /**
  * Stage 2 F0-balanced diagonal GMM prior on the aligned speaker bottleneck space.
@@ -41,8 +62,10 @@ private:
 };
 
 /**
- * CanonicalSpeakerBottleneck decoder: maps a latent code `u` [latent_dim] to [speaker_dim, num_tokens]
- * DiT / DurationPredictor speaker conditioning tokens.
+ * CanonicalSpeakerBottleneck decoder: maps a latent code `u` [latent_dim] to [num_tokens, speaker_dim]
+ * DiT / DurationPredictor speaker conditioning tokens (row-major, token 0 first).
+ * Evaluates deterministically in float32/double on the host CPU so the same GGUF produces bit-for-bit
+ * identical speaker tokens across CPU, Metal, Vulkan, and Wasm backends.
  */
 class SrefDecoder {
 public:
@@ -52,15 +75,22 @@ public:
     int num_tokens() const { return num_tokens_; }
     int speaker_dim() const { return speaker_dim_; }
 
-    /** Builds the decode graph taking `u` [latent_dim, 1] -> [speaker_dim, num_tokens]. */
-    ggml_tensor * build(Graph & g, const std::vector<float> & u) const;
+    /** Decodes `u` [latent_dim] deterministically on CPU into row-major [num_tokens * speaker_dim] float32 tokens. */
+    std::vector<float> decode(const std::vector<float> & u) const;
 
 private:
-    const ModelFile & m_;
     int latent_dim_ = 0;
     int num_tokens_ = 0;
     int speaker_dim_ = 0;
+    int hidden_dim_1_ = 0;
+    int hidden_dim_2_ = 0;
     bool rms_calibration_ = false;
+
+    std::vector<float> mean_anchor_;
+    std::vector<float> fc1_w_, fc1_b_, ln1_w_, ln1_b_;
+    std::vector<float> fc2_w_, fc2_b_, ln2_w_, ln2_b_;
+    std::vector<float> fc_out_w_, fc_out_b_;
+    std::vector<float> rms_scale_;
 };
 
 }  // namespace irodori

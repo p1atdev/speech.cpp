@@ -5,12 +5,15 @@
 #include <cstdlib>
 #include <iterator>
 #include <limits>
+#include <list>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "engine.h"
 #include "error.h"
+#include "irodori-tts/sref.h"
 #include "irodori-tts/synthesizer.h"
 #include "irodori-tts/text-normalizer.h"
 #include "irodori-tts/voice-file.h"
@@ -19,6 +22,9 @@ namespace {
 
 /** The voice of a file with the null speaker, which speaks without a reference as the runtime's no_ref. */
 constexpr const char * kNoReference = "none";
+
+/** Maximum number of decoded sref voices retained in the engine's LRU cache. */
+constexpr size_t kSrefCacheCapacity = 64;
 
 /** The frames of the latent a warm-up speaks from, a second of silence, since a model may have no voice when it loads. */
 constexpr int kWarmUpFrames = 25;
@@ -52,8 +58,18 @@ public:
         r.tail->std_threshold = (float) values.number(SPEECH_OPT_TAIL_STD_THRESHOLD);
         r.tail->mean_threshold = (float) values.number(SPEECH_OPT_TAIL_MEAN_THRESHOLD);
         r.progress = [&](double done) { return run.progress(done); };
-        synth_.synthesize(r, voices_.at(values.string(SPEECH_OPT_VOICE)), [&](const float * samples, size_t n) { return run.audio(samples, n); });
+        synth_.synthesize(r, resolve_voice(values.string(SPEECH_OPT_VOICE)), [&](const float * samples, size_t n) { return run.audio(samples, n); });
         return SPEECH_STOP_COMPLETE;
+    }
+
+    bool has_dynamic_voice(const std::string & name) const override {
+        if (!synth_.has_sref() || name.rfind("sref:", 0) != 0) return false;
+        irodori::parse_sref_spec(name);
+        return true;
+    }
+
+    bool reserves_voice_name(const std::string & name) const override {
+        return synth_.has_sref() && name.rfind("sref:", 0) == 0;
     }
 
     std::string add_voice(const std::string & name, const std::string & path) override {
@@ -97,8 +113,28 @@ private:
         return g;
     }
 
+    const irodori::Voice & resolve_voice(const std::string & name) {
+        if (synth_.has_sref() && name.rfind("sref:", 0) == 0) {
+            const irodori::SrefVoiceSpec spec = irodori::parse_sref_spec(name);
+            for (auto it = sref_cache_.begin(); it != sref_cache_.end(); ++it) {
+                if (it->first == spec) {
+                    sref_cache_.splice(sref_cache_.begin(), sref_cache_, it);
+                    return sref_cache_.front().second;
+                }
+            }
+            irodori::Voice voice = spec.is_single()
+                ? synth_.voice_from_sref(spec.seed_weights[0].first, spec.temperature)
+                : synth_.voice_from_sref_blend(spec.seed_weights, spec.temperature);
+            if (sref_cache_.size() >= kSrefCacheCapacity) sref_cache_.pop_back();
+            sref_cache_.emplace_front(spec, std::move(voice));
+            return sref_cache_.front().second;
+        }
+        return voices_.at(name);
+    }
+
     irodori::Synthesizer synth_;
     std::map<std::string, irodori::Voice> voices_;
+    std::list<std::pair<irodori::SrefVoiceSpec, irodori::Voice>> sref_cache_;
 };
 
 /**

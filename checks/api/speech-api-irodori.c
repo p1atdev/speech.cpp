@@ -481,7 +481,67 @@ static int check_irodori_longest(speech_model * model, const speech_model_info *
     return ok ? 0 : 1;
 }
 
+static int has_sref(const speech_model_info * info) {
+    for (size_t i = 0; i < speech_model_info_meta_count(info); i++) {
+        const char * k = speech_model_info_meta_key(info, i);
+        const char * v = speech_model_info_meta_value(info, i);
+        if (k && v && !strcmp(k, "irodori-tts.sref") && !strcmp(v, "true")) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int check_irodori_sref(speech_model * model, const speech_model_info * info) {
+    if (!has_sref(info)) {
+        speech_request * r = new_request(model, "テスト。", NULL, 5);
+        const int ok = expect(speech_request_set_string(r, SPEECH_OPT_VOICE, "sref:12345"), SPEECH_ERROR_OUT_OF_RANGE, "voice",
+                              "sref:<seed> on a model without sref");
+        speech_request_free(r);
+        printf("dynamic sref voices are checked in a model with sref weights, which this file lacks\n");
+        return ok ? 0 : 1;
+    }
+    int ok = 1;
+    speech_request * r = new_request(model, "テスト。", NULL, 5);
+    ok &= expect(speech_request_set_string(r, SPEECH_OPT_VOICE, "sref:bad"), SPEECH_ERROR_INVALID_ARGUMENT, "voice", "malformed sref voice");
+    ok &= expect(speech_request_set_string(r, SPEECH_OPT_VOICE, "sref:1?t=-1"), SPEECH_ERROR_OUT_OF_RANGE, "voice", "negative sref temperature");
+    ok &= expect(speech_request_set_string(r, SPEECH_OPT_VOICE, "SREF:123"), SPEECH_ERROR_OUT_OF_RANGE, "voice", "uppercase sref prefix");
+    ok &= expect(speech_request_set_string(r, SPEECH_OPT_VOICE, "sref:12345"), SPEECH_OK, NULL, "valid sref:<seed>");
+    speech_request_free(r);
+
+    ok &= expect(speech_voice_add(model, "sref:123", "/nonexistent.wav"), SPEECH_ERROR_INVALID_ARGUMENT, "name", "reserved sref: voice name");
+    ok &= expect(speech_voice_add(model, "sref:", "/nonexistent.wav"), SPEECH_ERROR_INVALID_ARGUMENT, "name", "reserved empty sref: voice name");
+
+    Audio first = {NULL, 0, 0}, second = {NULL, 0, 0}, blend = {NULL, 0, 0}, overflow = {NULL, 0, 0};
+    r = new_request(model, "こんにちは。", "sref:12345", 7);
+    speech_request_set_int(r, SPEECH_OPT_STEPS, 4);
+    speech_request_set_float(r, SPEECH_OPT_SECONDS, 1.0);
+    ok &= expect(speak(r, &first, NULL, NULL), SPEECH_OK, NULL, "speak with sref:12345") && first.n > 0;
+
+    r = new_request(model, "こんにちは。", "sref:12345?t=1.0", 7);
+    speech_request_set_int(r, SPEECH_OPT_STEPS, 4);
+    speech_request_set_float(r, SPEECH_OPT_SECONDS, 1.0);
+    ok &= expect(speak(r, &second, NULL, NULL), SPEECH_OK, NULL, "speak again with sref:12345?t=1.0 (cached)") &&
+          same_audio(&first, &second);
+
+    r = new_request(model, "こんにちは。", "sref:256:0.5,4096:0.5?t=0.9", 7);
+    speech_request_set_int(r, SPEECH_OPT_STEPS, 4);
+    speech_request_set_float(r, SPEECH_OPT_SECONDS, 1.0);
+    ok &= expect(speak(r, &blend, NULL, NULL), SPEECH_OK, NULL, "speak with sref blend") && blend.n > 0 && !same_audio(&first, &blend);
+
+    r = new_request(model, "こんにちは。", "sref:12345?t=3e38", 7);
+    speech_request_set_int(r, SPEECH_OPT_STEPS, 4);
+    speech_request_set_float(r, SPEECH_OPT_SECONDS, 1.0);
+    ok &= expect(speak(r, &overflow, NULL, NULL), SPEECH_ERROR_OUT_OF_RANGE, "voice", "sref overflow temperature reports voice");
+
+    free(first.samples);
+    free(second.samples);
+    free(blend.samples);
+    free(overflow.samples);
+    return ok ? 0 : 1;
+}
+
 int check_irodori(speech_model * model, const speech_model_info * info, const char * voice) {
     return check_irodori_tts(model, info, voice) || check_irodori_options(model, info, voice) || check_irodori_without_reference(model, info) ||
-           check_irodori_longest(model, info) || check_irodori_instructions(model, info, voice);
+           check_irodori_longest(model, info) || check_irodori_instructions(model, info, voice) || check_irodori_sref(model, info);
 }

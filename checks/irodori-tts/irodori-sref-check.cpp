@@ -1,10 +1,12 @@
-// Checks the sref bottleneck decoder and GMM prior of Irodori-TTS:
-// 1. SrefDecoder output against PyTorch CanonicalSpeakerBottleneck.decode(u) dumps (sref_u_<i>.npy -> sref_tokens_<i>.npy).
+// Checks the sref bottleneck decoder, GMM prior, and dynamic voice spec parser of Irodori-TTS:
+// 1. SrefDecoder::decode(u) output against PyTorch CanonicalSpeakerBottleneck.decode(u) dumps (sref_u_<i>.npy -> sref_tokens_<i>.npy).
 // 2. SrefPrior deterministic sampling, temperature=0 component-mean snapping, band coverage, and latent blending.
+// 3. parse_sref_spec() syntax, locale independence, canonical normalization, and boundary error handling.
 //
 // usage: irodori-sref-check <model.gguf> <sref dump dir> [gpu|cpu|device name] [--synth <seed> <out.wav>]
 
 #include <algorithm>
+#include <clocale>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -30,13 +32,19 @@ using namespace irodori;
 namespace {
 
 template <typename Fn>
-bool expect_error(Fn && fn, Fault expected_fault, const char * label) {
+bool expect_error(Fn && fn, Fault expected_fault, const std::string & expected_input, const char * label) {
     try {
         fn();
     } catch (const Error & e) {
-        if (e.fault() == expected_fault) return true;
-        std::fprintf(stderr, "FAIL: %s threw wrong Fault (%d != %d): %s\n", label, (int) e.fault(), (int) expected_fault, e.what());
-        return false;
+        if (e.fault() != expected_fault) {
+            std::fprintf(stderr, "FAIL: %s threw wrong Fault (%d != %d): %s\n", label, (int) e.fault(), (int) expected_fault, e.what());
+            return false;
+        }
+        if (e.input() != expected_input) {
+            std::fprintf(stderr, "FAIL: %s threw wrong input (\"%s\" != \"%s\"): %s\n", label, e.input().c_str(), expected_input.c_str(), e.what());
+            return false;
+        }
+        return true;
     }
     std::fprintf(stderr, "FAIL: %s did not throw Error\n", label);
     return false;
@@ -89,7 +97,7 @@ bool check_prior_properties(const ModelFile & model, const SrefPrior & prior) {
         ok = false;
     }
 
-    // 3. Blend checks: unnormalized weights normalize properly, and a:1,b:0 equals a.
+    // 3. Blend checks: unnormalized and tiny weights normalize properly, and a:1,b:0 equals a.
     const std::vector<float> ua = prior.sample_u(256, 1.0f);
     const std::vector<float> ub = prior.sample_u(4096, 1.0f);
     const std::vector<float> b_only_a = prior.blend_u({{256, 2.0f}, {4096, 0.0f}}, 1.0f);
@@ -100,37 +108,141 @@ bool check_prior_properties(const ModelFile & model, const SrefPrior & prior) {
     }
     const std::vector<float> b_mid = prior.blend_u({{256, 0.5f}, {4096, 0.5f}}, 1.0f);
     const std::vector<float> b_scaled = prior.blend_u({{256, 2.5f}, {4096, 2.5f}}, 1.0f);
+    const std::vector<float> b_tiny = prior.blend_u({{256, 1e-13f}, {4096, 1e-13f}}, 1.0f);
     std::vector<float> want_mid((size_t) d);
     for (int i = 0; i < d; i++) want_mid[(size_t) i] = 0.5f * ua[(size_t) i] + 0.5f * ub[(size_t) i];
-    if (compare(b_mid, want_mid).max_abs > 1e-6 || compare(b_scaled, want_mid).max_abs > 1e-6) {
+    if (compare(b_mid, want_mid).max_abs > 1e-6 || compare(b_scaled, want_mid).max_abs > 1e-6 || compare(b_tiny, want_mid).max_abs > 1e-6) {
         std::fprintf(stderr, "FAIL: blend weight normalization mismatch\n");
         ok = false;
     }
 
-    // 4. Error handling on invalid inputs.
-    ok &= expect_error([&] { prior.sample_u(0, -0.1f); }, Fault::OutOfRange, "negative temperature");
-    ok &= expect_error([&] { prior.sample_u(0, std::numeric_limits<float>::quiet_NaN()); }, Fault::OutOfRange, "NaN temperature");
-    ok &= expect_error([&] { prior.sample_u(0, std::numeric_limits<float>::infinity()); }, Fault::OutOfRange, "+inf temperature");
-    ok &= expect_error([&] { prior.blend_u({}); }, Fault::InvalidArgument, "empty blend");
-    ok &= expect_error([&] { prior.blend_u({{1, 1.0f}, {2, -1.0f}}); }, Fault::InvalidArgument, "zero-sum blend");
-    ok &= expect_error([&] { prior.blend_u({{1, std::numeric_limits<float>::quiet_NaN()}}); }, Fault::InvalidArgument, "NaN blend weight");
+    // 4. Error handling on invalid inputs (always naming "voice").
+    ok &= expect_error([&] { prior.sample_u(0, -0.1f); }, Fault::OutOfRange, "voice", "negative temperature");
+    ok &= expect_error([&] { prior.sample_u(0, std::numeric_limits<float>::quiet_NaN()); }, Fault::OutOfRange, "voice", "NaN temperature");
+    ok &= expect_error([&] { prior.sample_u(0, std::numeric_limits<float>::infinity()); }, Fault::OutOfRange, "voice", "+inf temperature");
+    ok &= expect_error([&] {
+        for (uint64_t s = 0; s < 32; s++) prior.sample_u(s, std::numeric_limits<float>::max());
+    }, Fault::OutOfRange, "voice", "overflowing temperature");
+    ok &= expect_error([&] { prior.blend_u({}); }, Fault::InvalidArgument, "voice", "empty blend");
+    ok &= expect_error([&] { prior.blend_u({{1, 1.0f}, {2, -1.0f}}); }, Fault::InvalidArgument, "voice", "zero-sum blend");
+    ok &= expect_error([&] { prior.blend_u({{1, std::numeric_limits<float>::quiet_NaN()}}); }, Fault::InvalidArgument, "voice", "NaN blend weight");
 
     std::printf("SrefPrior property checks: %s (bands hit: %zu/%d)\n", ok ? "PASS" : "FAIL", bands_hit.size(), prior.num_bands());
+    return ok;
+}
+
+bool check_parse_sref_spec() {
+    bool ok = true;
+
+    const SrefVoiceSpec single = parse_sref_spec("sref:12345");
+    if (!single.is_single() || single.seed_weights[0].first != 12345 || single.seed_weights[0].second != 1.0f ||
+        single.temperature != 1.0f) {
+        std::fprintf(stderr, "FAIL: parse_sref_spec(\"sref:12345\")\n");
+        ok = false;
+    }
+    if (!(parse_sref_spec("sref:12345:2.5") == single) || !(parse_sref_spec("sref:12345?t=1.0") == single)) {
+        std::fprintf(stderr, "FAIL: canonical equality for single sref spec\n");
+        ok = false;
+    }
+
+    const SrefVoiceSpec blend = parse_sref_spec("sref:256:0.5,4096:0.25?t=0.8");
+    const SrefVoiceSpec blend_unnorm = parse_sref_spec("sref:256:2.0,4096:1.0?t=0.8");
+    if (!(blend == blend_unnorm) || blend.seed_weights.size() != 2 || blend.seed_weights[0].first != 256 ||
+        std::fabs(blend.seed_weights[0].second - (2.0f / 3.0f)) > 1e-6f || blend.seed_weights[1].first != 4096 ||
+        std::fabs(blend.seed_weights[1].second - (1.0f / 3.0f)) > 1e-6f || std::fabs(blend.temperature - 0.8f) > 1e-6f) {
+        std::fprintf(stderr, "FAIL: parse_sref_spec blend canonicalization with query\n");
+        ok = false;
+    }
+
+    const SrefVoiceSpec implicit = parse_sref_spec("sref:0,42?temperature=0");
+    if (implicit.seed_weights.size() != 2 || implicit.seed_weights[0].first != 0 || implicit.seed_weights[0].second != 0.5f ||
+        implicit.seed_weights[1].first != 42 || implicit.seed_weights[1].second != 0.5f || implicit.temperature != 0.0f) {
+        std::fprintf(stderr, "FAIL: parse_sref_spec implicit weights / temperature=0\n");
+        ok = false;
+    }
+
+    const SrefVoiceSpec u64_max = parse_sref_spec("sref:18446744073709551615");
+    if (u64_max.seed_weights[0].first != std::numeric_limits<uint64_t>::max()) {
+        std::fprintf(stderr, "FAIL: parse_sref_spec UINT64_MAX\n");
+        ok = false;
+    }
+
+    const SrefVoiceSpec tiny_blend = parse_sref_spec("sref:1:1e-13,2:1e-13");
+    if (std::fabs(tiny_blend.seed_weights[0].second - 0.5f) > 1e-6f) {
+        std::fprintf(stderr, "FAIL: parse_sref_spec tiny blend weights\n");
+        ok = false;
+    }
+    const SrefVoiceSpec neg_zero_temp = parse_sref_spec("sref:1?t=0.0");
+    if (neg_zero_temp.temperature != 0.0f || std::signbit(neg_zero_temp.temperature)) {
+        std::fprintf(stderr, "FAIL: parse_sref_spec +0.0 temp\n");
+        ok = false;
+    }
+
+    // Locale-independence check when LC_NUMERIC uses comma (if installed; harmless otherwise).
+    const char * prev_locale = std::setlocale(LC_NUMERIC, nullptr);
+    const std::string saved_locale = prev_locale ? prev_locale : "C";
+    std::setlocale(LC_NUMERIC, "de_DE.UTF-8");
+    const SrefVoiceSpec dot_parsed = parse_sref_spec("sref:1?t=0.75");
+    if (std::fabs(dot_parsed.temperature - 0.75f) > 1e-6f) {
+        std::fprintf(stderr, "FAIL: parse_sref_spec dot decimal under LC_NUMERIC\n");
+        ok = false;
+    }
+    ok &= expect_error([] { parse_sref_spec("sref:1?t=0,75"); }, Fault::InvalidArgument, "voice", "comma decimal rejected");
+    std::setlocale(LC_NUMERIC, saved_locale.c_str());
+
+    // Syntax & boundary rejections.
+    ok &= expect_error([] { parse_sref_spec("none"); }, Fault::InvalidArgument, "voice", "missing sref: prefix");
+    ok &= expect_error([] { parse_sref_spec("sref:"); }, Fault::InvalidArgument, "voice", "empty sref body");
+    ok &= expect_error([] { parse_sref_spec("sref:?t=1"); }, Fault::InvalidArgument, "voice", "empty sref body before query");
+    ok &= expect_error([] { parse_sref_spec("sref:123?"); }, Fault::InvalidArgument, "voice", "empty query");
+    ok &= expect_error([] { parse_sref_spec("sref:123?t=1?"); }, Fault::InvalidArgument, "voice", "duplicate ?");
+    ok &= expect_error([] { parse_sref_spec("sref:123?t=1&"); }, Fault::InvalidArgument, "voice", "trailing &");
+    ok &= expect_error([] { parse_sref_spec("sref:123?foo=1"); }, Fault::InvalidArgument, "voice", "unknown query key");
+    ok &= expect_error([] { parse_sref_spec("sref:123?t=1&t=2"); }, Fault::InvalidArgument, "voice", "duplicate temperature");
+    ok &= expect_error([] { parse_sref_spec("sref:123?t=-0.1"); }, Fault::OutOfRange, "voice", "negative query temperature");
+    ok &= expect_error([] { parse_sref_spec("sref:123?t=-0.0"); }, Fault::OutOfRange, "voice", "-0.0 query temperature");
+    ok &= expect_error([] { parse_sref_spec("sref:123?t=-1e-50"); }, Fault::OutOfRange, "voice", "-1e-50 underflow negative temperature");
+    ok &= expect_error([] { parse_sref_spec("sref:123?t=1e-50"); }, Fault::OutOfRange, "voice", "1e-50 float32 underflow");
+    ok &= expect_error([] { parse_sref_spec("sref:123?t=1e-400"); }, Fault::OutOfRange, "voice", "1e-400 double underflow");
+    ok &= expect_error([] { parse_sref_spec("sref:123?t=1e39"); }, Fault::OutOfRange, "voice", "1e39 float overflow");
+    ok &= expect_error([] { parse_sref_spec("sref:123?t=nan"); }, Fault::InvalidArgument, "voice", "NaN query temperature");
+    ok &= expect_error([] { parse_sref_spec("sref:123?t=inf"); }, Fault::InvalidArgument, "voice", "+inf query temperature");
+    ok &= expect_error([] { parse_sref_spec("sref:123?t=-inf"); }, Fault::InvalidArgument, "voice", "-inf query temperature");
+    ok &= expect_error([] { parse_sref_spec("sref:123?t= 1.0"); }, Fault::InvalidArgument, "voice", "leading space in temperature");
+    ok &= expect_error([] { parse_sref_spec("sref:-1"); }, Fault::InvalidArgument, "voice", "negative seed");
+    ok &= expect_error([] { parse_sref_spec("sref:+1"); }, Fault::InvalidArgument, "voice", "plus sign seed");
+    ok &= expect_error([] { parse_sref_spec("sref:12abc"); }, Fault::InvalidArgument, "voice", "trailing garbage in seed");
+    ok &= expect_error([] { parse_sref_spec("sref:18446744073709551616"); }, Fault::OutOfRange, "voice", "u64 overflow seed");
+    ok &= expect_error([] { parse_sref_spec("sref:1,"); }, Fault::InvalidArgument, "voice", "trailing comma");
+    ok &= expect_error([] { parse_sref_spec("sref:1:"); }, Fault::InvalidArgument, "voice", "trailing colon");
+    ok &= expect_error([] { parse_sref_spec("sref::1"); }, Fault::InvalidArgument, "voice", "empty seed before colon");
+    ok &= expect_error([] { parse_sref_spec("sref:1:0.5:0.5"); }, Fault::InvalidArgument, "voice", "extra colon");
+    ok &= expect_error([] { parse_sref_spec("sref:1:1,2:-1"); }, Fault::InvalidArgument, "voice", "zero weight sum");
+    ok &= expect_error([] { parse_sref_spec("sref:1:1e30,2:-1e30,3:1e-11"); }, Fault::InvalidArgument, "voice", "catastrophic cancellation blend");
+    ok &= expect_error([] { parse_sref_spec("sref:1:0x1p0"); }, Fault::InvalidArgument, "voice", "hex float weight");
+
+    std::string too_many = "sref:0";
+    for (size_t i = 1; i <= kMaxSrefBlendSeeds; i++) too_many += "," + std::to_string(i);
+    ok &= expect_error([&] { parse_sref_spec(too_many); }, Fault::OutOfRange, "voice", "excessive blend seeds");
+
+    std::printf("parse_sref_spec tests: %s\n", ok ? "PASS" : "FAIL");
     return ok;
 }
 
 bool check_decoder_errors(const SrefDecoder & decoder) {
     bool ok = true;
     ok &= expect_error([&] {
-        Graph g;
-        decoder.build(g, std::vector<float>((size_t) decoder.latent_dim() - 1, 0.0f));
-    }, Fault::InvalidArgument, "decoder wrong latent dim");
+        decoder.decode(std::vector<float>((size_t) decoder.latent_dim() - 1, 0.0f));
+    }, Fault::InvalidArgument, "voice", "decoder wrong latent dim");
     ok &= expect_error([&] {
-        Graph g;
         std::vector<float> bad((size_t) decoder.latent_dim(), 0.0f);
         bad[0] = std::numeric_limits<float>::quiet_NaN();
-        decoder.build(g, bad);
-    }, Fault::InvalidArgument, "decoder NaN latent");
+        decoder.decode(bad);
+    }, Fault::InvalidArgument, "voice", "decoder NaN latent");
+    ok &= expect_error([&] {
+        std::vector<float> big((size_t) decoder.latent_dim(), std::numeric_limits<float>::max());
+        decoder.decode(big);
+    }, Fault::OutOfRange, "voice", "decoder overflowing latent");
     return ok;
 }
 
@@ -178,7 +290,6 @@ int main(int argc, char ** argv) {
         }
         ggml_backend_t backend = init_backend(device_arg);
         std::printf("backend: %s\n", ggml_backend_name(backend));
-        const bool is_cpu = ggml_backend_dev_type(ggml_backend_get_device(backend)) == GGML_BACKEND_DEVICE_TYPE_CPU;
 
         bool ok = true;
         {
@@ -190,9 +301,9 @@ int main(int argc, char ** argv) {
             }
             const SrefPrior prior(model);
             const SrefDecoder decoder(model);
-            ggml_gallocr_t allocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend));
 
             ok &= check_prior_properties(model, prior);
+            ok &= check_parse_sref_spec();
             ok &= check_decoder_errors(decoder);
 
             const std::filesystem::path dir = std::filesystem::u8path(args[2]);
@@ -206,13 +317,13 @@ int main(int argc, char ** argv) {
             std::sort(u_files.begin(), u_files.end());
             if (u_files.empty()) {
                 std::fprintf(stderr, "no sref_u_*.npy files found in %s\n", args[2].c_str());
-                ggml_gallocr_free(allocr);
                 ggml_backend_free(backend);
                 return 2;
             }
 
+            // SrefDecoder runs deterministically on the host CPU in float32/double regardless of backend.
             const std::string wt = read_identity(model).weight_type;
-            const double min_snr = (wt == "F32" && is_cpu) ? 90.0 : (wt == "F32" || wt == "F16") ? 45.0 : 25.0;
+            const double min_snr = wt == "F32" ? 90.0 : wt == "F16" ? 45.0 : 25.0;
             for (const auto & u_path : u_files) {
                 const std::string fname = u_path.filename().u8string();
                 const std::string suffix = fname.substr(std::string("sref_u_").size());
@@ -220,17 +331,11 @@ int main(int argc, char ** argv) {
                 const Npy u_npy = read_npy(u_path.u8string());
                 const Npy tok_npy = read_npy(tok_path.u8string());
 
-                Graph g;
-                ggml_tensor * out = decoder.build(g, u_npy.f32);
-                g.output(out);
-                g.compute(backend, allocr);
-                const std::vector<float> got = Graph::read(out);
+                const std::vector<float> got = decoder.decode(u_npy.f32);
                 const Diff d = compare(got, tok_npy.f32);
                 print_diff("sref decode " + suffix, d);
                 ok = ok && d.snr_db > min_snr && got.size() == tok_npy.f32.size();
             }
-
-            ggml_gallocr_free(allocr);
         }
 
         if (synth_seed && ok) {

@@ -158,6 +158,19 @@ std::vector<TensorSpec> model_tensors(const ModelFile & m) {
     const std::vector<int32_t> encoder_rates = strides(m, p + "codec.encoder_rates", hop);
     const std::vector<int32_t> decoder_rates = strides(m, p + "codec.decoder_rates", hop);
     require(m.str(p + "codec.sha256").size() == 64, m, "irodori-tts.codec.sha256 is not a SHA-256 in hexadecimal");
+    const bool sref = m.boolean(p + "sref");
+    int sref_latent = 0, sref_tokens = 0, sref_h1 = 0, sref_h2 = 0, sref_bands = 0, sref_components = 0;
+    bool sref_rms_cal = false;
+    if (sref) {
+        sref_latent = m.size(p + "sref.latent_dim");
+        sref_tokens = m.size(p + "sref.num_tokens");
+        sref_h1 = m.size(p + "sref.hidden_dim_1");
+        sref_h2 = m.size(p + "sref.hidden_dim_2");
+        sref_rms_cal = m.boolean(p + "sref.rms_calibration");
+        m.one_of(p + "sref.prior", {"gmm"});
+        sref_bands = m.size(p + "sref.gmm.num_bands");
+        sref_components = m.size(p + "sref.gmm.num_components");
+    }
 
     // The widths of the feed-forward layers of ModernBERT, its projectors, the speaker encoder and the DiT, of the
     // duration predictor, of the rank of the DiT's AdaLN, and of the codec's first convolution, its latent and its
@@ -319,6 +332,27 @@ std::vector<TensorSpec> model_tensors(const ModelFile & m) {
                    {"up.bias", {o}, kF32}});
         add_residual_units(t, prefix, o);
     }
+    if (sref) {
+        const int64_t ul = sref_latent, ut = sref_tokens, h1 = sref_h1, h2 = sref_h2;
+        require(ut <= INT_MAX / sd, m, "irodori-tts.sref.num_tokens * irodori-tts.speaker.dim overflows");
+        add_block(t, "sref.dec.",
+                  {{"mean_anchor", {sd, ut}, kF32},
+                   {"fc1.weight", {ul, h1}, kMatrix},
+                   {"fc1.bias", {h1}, kF32},
+                   {"ln1.weight", {h1}, kF32},
+                   {"ln1.bias", {h1}, kF32},
+                   {"fc2.weight", {h1, h2}, kMatrix},
+                   {"fc2.bias", {h2}, kF32},
+                   {"ln2.weight", {h2}, kF32},
+                   {"ln2.bias", {h2}, kF32},
+                   {"fc_out.weight", {h2, ut * sd}, kMatrix},
+                   {"fc_out.bias", {ut * sd}, kF32}});
+        if (sref_rms_cal) t.push_back({"sref.dec.rms_scale", {ut}, kF32});
+        add_block(t, "sref.prior.gmm.",
+                  {{"weights", {sref_components, sref_bands}, kF32},
+                   {"means", {ul, sref_components, sref_bands}, kF32},
+                   {"stds", {ul, sref_components, sref_bands}, kF32}});
+    }
     return t;
 }
 
@@ -338,8 +372,13 @@ void upgrade(ModelFile & m) {
         m.upgrade_u32("irodori-tts.caption.dim", m.u32("irodori-tts.text.dim"));
         if (m.str("irodori-tts.flow") == "rf_velocity") m.upgrade_f32("irodori-tts.sampler.speaker_kv_min_t", 0.9f);
     }
-    m.upgrade_str("irodori-tts.text.backbone", "modernbert");
-    m.upgrade_str("irodori-tts.tokenizer.model", "unigram");
+    if (m.layout_version() < 3) {
+        m.upgrade_str("irodori-tts.text.backbone", "modernbert");
+        m.upgrade_str("irodori-tts.tokenizer.model", "unigram");
+    }
+    if (m.layout_version() < 4) {
+        m.upgrade_bool("irodori-tts.sref", false);
+    }
 }
 
 /**
@@ -357,7 +396,7 @@ void voice_upgrade(ModelFile & m) {
 
 }  // namespace
 
-const Layout model_layout = {"irodori-tts", 3,
+const Layout model_layout = {"irodori-tts", 4,
                              "convert it again with reference/irodori-tts/convert.py, or download it again from its Hugging Face "
                              "repository",
                              model_tensors, upgrade};

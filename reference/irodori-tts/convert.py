@@ -4,11 +4,12 @@ GGUF file the C++ port reads.
 usage: uv run python convert.py <large|mf|rf> <out dir>
 
 Writes the model's file, named under GGUF's naming convention from its identity and the parameters of its tensors, in
-layout 3: the tokenizer, the text backbone (ModernBERT-ja, or T5Gemma 2's text encoder in v4-Large) and the
+layout 4: the tokenizer, the text backbone (ModernBERT-ja, or T5Gemma 2's text encoder in v4-Large) and the
 projectors that make the text and the caption conditions from it, the
 speaker encoder, the duration predictor with the null speaker of a request without a reference, the DiT with the
-caption's keys and values, and Semantic-DACVAE-Japanese-32dim, the codec, with every constant the C++ reads, the hash
-of the codec's tensors, which voice files carry, and the model's identity in the GGUF specification's general keys.
+caption's keys and values, Semantic-DACVAE-Japanese-32dim, the codec, and optionally the sref speaker bottleneck
+decoder and GMM prior, with every constant the C++ reads, the hash of the codec's tensors, which voice files carry,
+and the model's identity in the GGUF specification's general keys.
 
 Tensor shapes follow ggml, whose ne[0] is the last numpy axis: a Linear weight [out, in] is stored as is
 (ne = [in, out]). Every tensor is written in float32; `speech quantize` makes the other weight types of the file, each
@@ -38,14 +39,13 @@ from gguf import GGUFValueType, GGUFWriter, LlamaFileType, naming_convention, si
 from irodori_tts import inference_runtime
 from irodori_tts.model import precompute_freqs_cis
 from safetensors import safe_open
-from transformers.models.t5gemma2.modeling_t5gemma2 import sliding_window_mask_function
 
 from pins import CODEC, MODELS, snapshot
 
 ARCH = "irodori-tts"
 # Each layout this converter has written, with the first release of speech.cpp whose reader takes it; it writes the
 # last.
-RELEASES = {1: "0.7.0", 2: "0.8.0", 3: "0.8.7"}
+RELEASES = {1: "0.7.0", 2: "0.8.0", 3: "0.8.7", 4: "0.12.1"}
 LAYOUT = max(RELEASES)
 # The SPDX identifier of each license a model card names.
 LICENSES = {"mit": "MIT", "gemma": "gemma"}
@@ -62,24 +62,40 @@ MIN_SPEED, MAX_SPEED = 0.25, 4.0
 parser = argparse.ArgumentParser()
 parser.add_argument("model", choices=sorted(MODELS))
 parser.add_argument("out_dir")
+parser.add_argument("--model-dir", default=None, help="Optional local Hugging Face model directory")
+parser.add_argument("--codec-dir", default=None, help="Optional local DACVAE codec directory")
+parser.add_argument("--sref-decoder", default=None, help="Optional sref CanonicalSpeakerBottleneck checkpoint (.pt)")
+parser.add_argument("--sref-prior", default=None, help="Optional sref F0BalancedGMMPrior archive (.npz)")
 args = parser.parse_args()
+if bool(args.sref_decoder) != bool(args.sref_prior):
+    parser.error("--sref-decoder and --sref-prior must be passed together")
+has_sref = bool(args.sref_decoder)
 os.makedirs(args.out_dir, exist_ok=True)
 
 pin = MODELS[args.model]
-model_dir = snapshot(pin)
+model_dir = args.model_dir if args.model_dir is not None else snapshot(pin)
 checkpoint = safe_open(os.path.join(model_dir, "model.safetensors"), "np")
 config = json.loads(checkpoint.metadata()["config_json"])
 text_config = json.loads(checkpoint.metadata()["text_encoder_config_json"])
 assert config["text_encoder_type"] == "pretrained" and text_config["model_type"] in ("modernbert", "t5gemma2")
 gemma = text_config["model_type"] == "t5gemma2"
 if gemma:
+    from transformers.models.t5gemma2.modeling_t5gemma2 import sliding_window_mask_function
+
     # T5Gemma 2's text encoder; the runtime drops its decoder and vision tower, which the checkpoint does not hold.
     eoi_id = int(text_config["encoder"]["eoi_token_index"])
     text_config = text_config["encoder"]["text_config"]
 assert config["pretrained_projector_type"] == "residual_mlp" and config["latent_patch_size"] == 1
-card = yaml.safe_load(open(os.path.join(model_dir, "README.md"), encoding="utf-8").read().split("---\n")[1])
+readme_path = os.path.join(model_dir, "README.md")
+if os.path.isfile(readme_path):
+    card = yaml.safe_load(open(readme_path, encoding="utf-8").read().split("---\n")[1])
+elif args.model_dir is not None:
+    card = {"license": "gemma" if gemma else "mit", "language": ["ja"]}
+else:
+    raise FileNotFoundError(readme_path)
 
-codec = DACVAE.load(os.path.join(snapshot(CODEC), "weights.pth")).eval()
+codec_dir = args.codec_dir if args.codec_dir is not None else snapshot(CODEC)
+codec = DACVAE.load(os.path.join(codec_dir, "weights.pth")).eval()
 encoder_rates = [int(r) for r in codec.encoder_rates]
 decoder_rates = [int(r) for r in codec.decoder_rates]
 assert int(codec.hop_length) == int(np.prod(encoder_rates))
@@ -264,6 +280,83 @@ w.add_uint32(p + "codec.hop_length", int(codec.hop_length))
 add_array(p + "codec.encoder_rates", encoder_rates, GGUFValueType.INT32)
 add_array(p + "codec.decoder_rates", decoder_rates, GGUFValueType.INT32)
 w.add_string(p + "codec.sha256", sha256)
+
+w.add_bool(p + "sref", has_sref)
+if has_sref:
+    sref_ckpt = torch.load(args.sref_decoder, map_location="cpu", weights_only=False)
+    sref_cfg = sref_ckpt["config"]
+    sref_state = sref_ckpt["state_dict"]
+    assert int(sref_cfg["speaker_dim"]) == int(config["speaker_dim"]), (
+        f"sref speaker_dim {sref_cfg['speaker_dim']} != model speaker_dim {config['speaker_dim']}"
+    )
+    sref_speaker_dim = int(sref_cfg["speaker_dim"])
+    sref_latent_dim = int(sref_cfg["latent_dim"])
+    sref_num_tokens = int(sref_cfg["num_tokens"])
+    sref_h1 = int(sref_cfg["hidden_dim_1"])
+    sref_h2 = int(sref_cfg["hidden_dim_2"])
+    assert sref_latent_dim > 0 and sref_num_tokens > 0 and sref_h1 > 0 and sref_h2 > 0
+    sref_rms_cal = bool(sref_cfg.get("use_rms_calibration", True))
+
+    expected_dec_shapes = {
+        "mean_anchor": (sref_num_tokens, sref_speaker_dim),
+        "fc1.weight": (sref_h1, sref_latent_dim),
+        "fc1.bias": (sref_h1,),
+        "ln1.weight": (sref_h1,),
+        "ln1.bias": (sref_h1,),
+        "fc2.weight": (sref_h2, sref_h1),
+        "fc2.bias": (sref_h2,),
+        "ln2.weight": (sref_h2,),
+        "ln2.bias": (sref_h2,),
+        "fc_out.weight": (sref_num_tokens * sref_speaker_dim, sref_h2),
+        "fc_out.bias": (sref_num_tokens * sref_speaker_dim,),
+    }
+    for k, want_shape in expected_dec_shapes.items():
+        assert k in sref_state, f"missing {k} in sref decoder state_dict"
+        arr = sref_state[k].detach().cpu().float().numpy()
+        assert arr.shape == want_shape, f"sref {k} shape {arr.shape} != {want_shape}"
+        assert np.all(np.isfinite(arr)), f"sref {k} contains non-finite values"
+    if sref_rms_cal:
+        assert "rms_scale_logits" in sref_state, "missing rms_scale_logits in sref decoder state_dict"
+        rms_logits = sref_state["rms_scale_logits"].detach().cpu().float().numpy()
+        assert rms_logits.size == sref_num_tokens and rms_logits.shape in ((1, sref_num_tokens, 1), (sref_num_tokens,)), (
+            f"unexpected rms_scale_logits shape {rms_logits.shape}"
+        )
+        assert np.all(np.isfinite(rms_logits)), "sref rms_scale_logits contains non-finite values"
+
+    with np.load(args.sref_prior) as sref_prior_npz:
+        sref_num_bands = int(sref_prior_npz["num_bands"])
+        assert sref_num_bands > 0, f"sref_num_bands must be positive, got {sref_num_bands}"
+        band_weights = [np.asarray(sref_prior_npz[f"weights_{b}"], dtype=np.float32) for b in range(sref_num_bands)]
+        band_means = [np.asarray(sref_prior_npz[f"means_{b}"], dtype=np.float32) for b in range(sref_num_bands)]
+        band_stds = [np.asarray(sref_prior_npz[f"stds_{b}"], dtype=np.float32) for b in range(sref_num_bands)]
+    for b in range(sref_num_bands):
+        assert band_weights[b].ndim == 1 and band_weights[b].shape[0] > 0, (
+            f"invalid weights_{b} shape {band_weights[b].shape}"
+        )
+    sref_num_components = max(int(bw.shape[0]) for bw in band_weights)
+    gmm_weights = np.zeros((sref_num_bands, sref_num_components), dtype=np.float32)
+    gmm_means = np.zeros((sref_num_bands, sref_num_components, sref_latent_dim), dtype=np.float32)
+    gmm_stds = np.zeros((sref_num_bands, sref_num_components, sref_latent_dim), dtype=np.float32)
+    for b in range(sref_num_bands):
+        nc = int(band_weights[b].shape[0])
+        assert band_means[b].shape == (nc, sref_latent_dim) and band_stds[b].shape == (nc, sref_latent_dim)
+        assert np.all(np.isfinite(band_weights[b])) and np.all(np.isfinite(band_means[b])) and np.all(np.isfinite(band_stds[b]))
+        assert np.all(band_stds[b] >= 0.0), f"stds_{b} contains negative values"
+        bw = band_weights[b].astype(np.float64)
+        bw_sum = float(bw.sum())
+        assert bw_sum > 0.0 and np.all(bw >= 0.0)
+        gmm_weights[b, :nc] = (bw / bw_sum).astype(np.float32)
+        gmm_means[b, :nc] = band_means[b]
+        gmm_stds[b, :nc] = band_stds[b]
+
+    w.add_uint32(p + "sref.latent_dim", sref_latent_dim)
+    w.add_uint32(p + "sref.num_tokens", sref_num_tokens)
+    w.add_uint32(p + "sref.hidden_dim_1", sref_h1)
+    w.add_uint32(p + "sref.hidden_dim_2", sref_h2)
+    w.add_bool(p + "sref.rms_calibration", sref_rms_cal)
+    w.add_string(p + "sref.prior", "gmm")
+    w.add_uint32(p + "sref.gmm.num_bands", sref_num_bands)
+    w.add_uint32(p + "sref.gmm.num_components", sref_num_components)
 
 
 # The checkpoint's tensors the file holds, every one of them by the end.
@@ -493,10 +586,27 @@ conv("dec.conv_out", watermark[1])
 
 assert converted == set(checkpoint.keys()), sorted(set(checkpoint.keys()) - converted)
 
+if has_sref:
+    def sref_tensor(key):
+        return sref_state[key].detach().cpu().float().numpy()
+
+    add("sref.dec.mean_anchor", sref_tensor("mean_anchor"))
+    for layer_name in ("fc1", "ln1", "fc2", "ln2", "fc_out"):
+        add(f"sref.dec.{layer_name}.weight", sref_tensor(f"{layer_name}.weight"))
+        add(f"sref.dec.{layer_name}.bias", sref_tensor(f"{layer_name}.bias"))
+    if sref_rms_cal:
+        rms_scale = torch.nn.functional.softplus(sref_state["rms_scale_logits"].detach().cpu().float()).reshape(-1).numpy()
+        add("sref.dec.rms_scale", rms_scale)
+    add("sref.prior.gmm.weights", gmm_weights)
+    add("sref.prior.gmm.means", gmm_means)
+    add("sref.prior.gmm.stds", gmm_stds)
+
 # The model's identity and languages in the GGUF specification's general keys, which name the file. They follow the
 # tensors, whose parameters give the size label, and then go first after general.architecture, since GGUFWriter
 # writes the keys in the order they were added.
-parts = NAMES[args.model]
+parts = dict(NAMES[args.model])
+if has_sref:
+    parts["finetune"] = f"{parts['finetune']}-sref" if parts["finetune"] else "sref"
 label = size_label(*w.get_total_parameter_count())
 repository = f"https://huggingface.co/{pin['repository']}"
 w.add_name(pin["repository"].split("/")[1])

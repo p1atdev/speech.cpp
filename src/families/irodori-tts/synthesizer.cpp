@@ -88,6 +88,10 @@ Synthesizer::Synthesizer(const std::string & model_path, ggml_backend_t backend,
       sampler_(dit_, *model_, backend),
       reference_(*model_),
       tail_(*model_) {
+    if (model_->boolean("irodori-tts.sref")) {
+        sref_prior_.emplace(*model_);
+        sref_decoder_.emplace(*model_);
+    }
     allocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
 }
 
@@ -106,6 +110,34 @@ Voice Synthesizer::voice_from_latent(std::vector<float> latent) {
     v.speaker = Graph::read(state);
     v.speaker_tokens = (int) state->ne[1];
     return v;
+}
+
+Voice Synthesizer::voice_from_sref_latent(const std::vector<float> & u) {
+    if (!sref_decoder_) {
+        throw Error(Fault::InvalidArgument, model_->path() + " does not hold the sref bottleneck decoder and prior", "voice");
+    }
+    Graph g;
+    ggml_tensor * state = sref_decoder_->build(g, u);
+    g.output(state);
+    g.compute(backend_, allocr_);
+    Voice v;
+    v.speaker = Graph::read(state);
+    v.speaker_tokens = (int) state->ne[1];
+    return v;
+}
+
+Voice Synthesizer::voice_from_sref(uint64_t seed, float temperature) {
+    if (!sref_prior_) {
+        throw Error(Fault::InvalidArgument, model_->path() + " does not hold the sref bottleneck decoder and prior", "voice");
+    }
+    return voice_from_sref_latent(sref_prior_->sample_u(seed, temperature));
+}
+
+Voice Synthesizer::voice_from_sref_blend(const std::vector<std::pair<uint64_t, float>> & seed_weights, float temperature) {
+    if (!sref_prior_) {
+        throw Error(Fault::InvalidArgument, model_->path() + " does not hold the sref bottleneck decoder and prior", "voice");
+    }
+    return voice_from_sref_latent(sref_prior_->blend_u(seed_weights, temperature));
 }
 
 Voice Synthesizer::load_voice(const std::string & path) {

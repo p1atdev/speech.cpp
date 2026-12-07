@@ -147,6 +147,7 @@ speech_family(irodori-tts
     src/families/irodori-tts/codec.cpp
     src/families/irodori-tts/reference.cpp
     src/families/irodori-tts/speaker-encoder.cpp
+    src/families/irodori-tts/sref.cpp
     src/families/irodori-tts/duration.cpp
     src/families/irodori-tts/dit.cpp
     src/families/irodori-tts/sampler.cpp
@@ -521,6 +522,10 @@ target_link_libraries(irodori-codec-check PRIVATE irodoritts)
 add_executable(irodori-condition-check checks/irodori-tts/irodori-condition-check.cpp tools/common/json-reader.cpp)
 target_include_directories(irodori-condition-check PRIVATE checks tools/common)
 target_link_libraries(irodori-condition-check PRIVATE irodoritts)
+
+add_executable(irodori-sref-check checks/irodori-tts/irodori-sref-check.cpp)
+target_include_directories(irodori-sref-check PRIVATE checks)
+target_link_libraries(irodori-sref-check PRIVATE irodoritts)
 
 add_executable(irodori-dit-check checks/irodori-tts/irodori-dit-check.cpp tools/common/json-reader.cpp)
 target_include_directories(irodori-dit-check PRIVATE checks tools/common)

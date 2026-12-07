@@ -84,6 +84,7 @@ class Model:
         self.path = path
         self.family = keys["general.architecture"]
         self.name = keys["general.name"]
+        self.finetune = keys.get("general.finetune", "")
         self.type = FILE_TYPES.get(keys.get("general.file_type"), str(keys.get("general.file_type")))
         self.layout = keys["speech.layout"]
         # Whether a FastConformer model streams chunk by chunk, whose dumps are dump_streaming.py's.
@@ -92,9 +93,14 @@ class Model:
         # general.source.url names the revision, as https://huggingface.co/<repository>/tree/<revision>.
         self.revision = keys.get("general.source.url", "").rstrip("/").rsplit("/", 1)[-1]
         self.captions = bool(keys.get("irodori-tts.caption_condition"))
+        self.sref = bool(keys.get("irodori-tts.sref"))
 
     def label(self):
-        return f"{self.name} {self.type}"
+        parts = [self.name]
+        if self.finetune:
+            parts.append(self.finetune)
+        parts.append(self.type)
+        return " ".join(parts)
 
 
 def default_model_paths():
@@ -132,10 +138,10 @@ def find_models(paths, families, types):
         m = Model(f, keys)
         if m.type not in types:
             continue
-        key = (m.family, m.name, m.type)
+        key = (m.family, m.name, m.finetune, m.type)
         if key not in chosen or m.layout > chosen[key].layout:
             chosen[key] = m
-    return sorted(chosen.values(), key=lambda m: (families.index(m.family), m.name, types.index(m.type)))
+    return sorted(chosen.values(), key=lambda m: (families.index(m.family), m.name, m.finetune, types.index(m.type)))
 
 
 class Run:
@@ -277,6 +283,9 @@ def irodori_tts(model, devices, ctx):
             cases.append(cases_of("caption-cases.tsv"))
         runs += reading(cases, [runs_on(device, "irodori-text-check", model, [out])])
         runs.append(runs_on(device, "irodori-condition-check", model, [out]))
+        if model.sref:
+            sref_out = os.path.join(out, "sref")
+            runs += reading([sref_out], [runs_on(device, "irodori-sref-check", model, [sref_out])])
         runs += attentions(device, "irodori-dit-check", model, [out])
         if not ctx.references:
             if i == 0:

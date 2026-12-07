@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "codec.h"
@@ -13,6 +14,7 @@
 #include "reference.h"
 #include "sampler.h"
 #include "speaker-encoder.h"
+#include "sref.h"
 #include "text-encoder.h"
 #include "tokenizer.h"
 
@@ -100,6 +102,12 @@ public:
     Voice load_voice(const std::string & path);
     /** A voice from the latent of its reference, row-major [frames, latent_dim]. */
     Voice voice_from_latent(std::vector<float> latent);
+    /** A voice from an sref bottleneck latent code `u`. */
+    Voice voice_from_sref_latent(const std::vector<float> & u);
+    /** A voice sampled deterministically from the built-in sref prior and bottleneck decoder. */
+    Voice voice_from_sref(uint64_t seed, float temperature = 1.0f);
+    /** A voice blended across several `(seed, weight)` pairs in the sref latent space. */
+    Voice voice_from_sref_blend(const std::vector<std::pair<uint64_t, float>> & seed_weights, float temperature = 1.0f);
 
     /** Speaks `r.text` in `voice`, passing the audio to `sink` window by window. Returns the samples. */
     size_t synthesize(const Request & r, const Voice & voice, const AudioSink & sink, Stats * stats = nullptr);
@@ -116,6 +124,8 @@ public:
     bool has_null_speaker() const { return model_->boolean("irodori-tts.duration.null_speaker"); }
     /** Whether the file holds the caption's encoder, which a request with a caption needs. */
     bool has_caption() const { return model_->boolean("irodori-tts.caption_condition"); }
+    /** Whether the file holds the sref speaker bottleneck decoder and prior. */
+    bool has_sref() const { return sref_decoder_.has_value(); }
 
     /**
      * How the decoder sizes its windows, a short first one of 12 frames, which brings the first audio early, and the
@@ -135,6 +145,8 @@ private:
     Sampler sampler_;
     ReferenceRules reference_;
     TailCut tail_;
+    std::optional<SrefPrior> sref_prior_;
+    std::optional<SrefDecoder> sref_decoder_;
     ggml_gallocr_t allocr_ = nullptr;
 };
 

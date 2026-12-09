@@ -16,6 +16,7 @@
 #include "ggml.h"
 #include "sentences.h"
 #include "terminal.h"
+#include "wave-input.h"
 #include "wave-output.h"
 
 // speech tts: speaks the text, or each non-empty line of stdin as a text of its own, into one 16-bit mono WAVE at the
@@ -100,6 +101,13 @@ int run_tts(const CommandLine & line, FILE * out) {
                      joined(speech_model_info_language_count(m), speech_model_info_language, m).c_str());
     }
 
+    // The audio every text continues, which the model takes with --original-text, its text.
+    std::optional<Preceding> preceding;
+    if (const std::optional<std::string> continued = line.value("--original-audio")) {
+        Wav wav = read_audio(*continued);
+        preceding = Preceding{wav.mono(), wav.sample_rate};
+    }
+
     Output file(*output, out);
     WavWriter wav(file.file(), speech_model_info_sample_rate(m));
     const double rate = speech_model_info_sample_rate(m);
@@ -120,7 +128,8 @@ int run_tts(const CommandLine & line, FILE * out) {
         Speaking speaking{wav, Clock::now(), status, doing, rate};
         std::optional<Spoken> spoken;
         try {
-            spoken = speak_text(model.get(), text, line.options, Split::Sentences, on_audio, nullptr, &speaking, cancellation);
+            spoken = speak_text(model.get(), text, line.options, Split::Sentences, on_audio, nullptr, &speaking, cancellation,
+                                preceding ? &*preceding : nullptr);
             if (speaking.failed) throw *speaking.failed;
         } catch (const Failure & e) {
             // A failure names the line of stdin at fault; a text given as an argument is the only one.
@@ -167,12 +176,13 @@ Command tts_command() {
     c.description =
         "Speaks TEXT, or without it each non-empty line of stdin as a text of its own, into one 16-bit mono WAVE at\n"
         "the model's rate, written as the audio comes; -o - writes it to stdout. A model whose request speaks less than\n"
-        "a minute, such as Irodori-TTS, speaks a text of several sentences a sentence at a time, and a sentence it\n"
+        "a minute, such as Irodori-TTS v4, speaks a text of several sentences a sentence at a time, and a sentence it\n"
         "cannot speak at once at its commas or spaces. A seed applies to every text, and without one each text draws\n"
         "its own. A text that begins with - follows --. Exits with 3 when a text stopped at the longest speech the\n"
         "model makes.";
     c.flags = {
         {"-o", "FILE", false, "the WAVE file to write, or - for stdout"},
+        {"--original-audio", "FILE", false, "a WAVE file of the speech each text continues, whose text --original-text gives"},
         add_voice_flag(),
         device_flag("auto (the first GPU, or the CPU without one), gpu, cpu or a name `speech devices` lists"),
         threads_flag(),

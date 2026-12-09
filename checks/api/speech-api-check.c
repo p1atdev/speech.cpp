@@ -500,7 +500,10 @@ static int check_model(speech_model * model, const char * model_path, const char
     audio.n = 0;
     ok &= expect(speak(r, &audio, NULL, NULL), SPEECH_OK, NULL, "a request of neutral values");
     r = new_request(model, NULL, voice, 13);
-    ok &= expect(speech_request_set_audio(r, audio.samples, audio.n, rate), SPEECH_ERROR_UNSUPPORTED, "audio", "audio for a synthesis");
+    // A model that continues audio takes it with original_text; the others refuse it.
+    if (!speech_model_info_takes(info, SPEECH_OPT_ORIGINAL_TEXT)) {
+        ok &= expect(speech_request_set_audio(r, audio.samples, audio.n, rate), SPEECH_ERROR_UNSUPPORTED, "audio", "audio for a synthesis");
+    }
     ok &= expect(speech_transcribe(r), SPEECH_ERROR_UNSUPPORTED, NULL, "speech_transcribe() of a synthesis model");
     ok &= expect(speech_detect(r), SPEECH_ERROR_UNSUPPORTED, NULL, "speech_detect() of a synthesis model");
     speech_detection * detection = NULL;

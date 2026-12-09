@@ -14,10 +14,10 @@
 #include "json-reader.h"
 
 /**
- * A dump of reference/irodori-tts/dump.py and the request it was made with, from its meta.json: the length's settings,
- * whether it spoke with a reference or without one, as the voice none does, and, under "options", the request options
- * it set by the C API's names. An option it did not set is the model's default, and the dumps made before the options
- * existed set none.
+ * A dump of reference/irodori-tts/dump.py or reference/irodori-tts-v5/dump.py and the request it was made with, from
+ * its meta.json: the length's settings, whether it spoke with a reference or without one, as the voice none does, a
+ * continuation's original text, and, under "options", the request options it set by the C API's names. An option it
+ * did not set is the model's default, and the dumps made before the options existed set none.
  */
 class IrodoriDump {
 public:
@@ -48,12 +48,14 @@ public:
         const JsonValue * v = meta_.member("embedding");
         return v && v->boolean;
     }
-    /** The request's instructions, the runtime's caption, or "" for a request without. */
-    std::string instructions() const {
-        for (const auto & [name, v] : options_) {
-            if (name == "instructions") return v.text;
-        }
-        return "";
+    /** The request's instructions, v4's caption and v5's style caption, or "" for a request without. */
+    std::string instructions() const { return option("instructions"); }
+    /** v5's voice caption, or "" for a request without. */
+    std::string voice_caption() const { return option("voice_caption"); }
+    /** A continuation's original text, or "" for a request that is not one. */
+    std::string original_text() const {
+        const JsonValue * v = meta_.member("original_text");
+        return v && v->kind == JsonValue::Kind::String ? v->text : "";
     }
     /** Whether the request's references were brought to a loudness of their own (ref_normalize_db), or kept. */
     bool has_loudness() const { return meta_.member("ref_normalize_db") != nullptr; }
@@ -65,6 +67,17 @@ public:
     }
     /** Whether the runtime spoke with a caption, which dump.py saved the condition of. */
     bool caption() const { return has("caption_state.npy"); }
+    /** For each guided step of a v5 dump, the condition each branch but the first leaves out; none for v4's dumps. */
+    std::vector<std::vector<std::string>> branches() const {
+        std::vector<std::vector<std::string>> out;
+        const JsonValue * v = meta_.member("branches");
+        if (!v) return out;
+        for (const JsonValue & step : v->items) {
+            out.emplace_back();
+            for (const JsonValue & name : step.items) out.back().push_back(string(name));
+        }
+        return out;
+    }
     /** A number of meta.json, or `absent` when it has none. */
     double number(const std::string & key, double absent) const {
         const JsonValue * v = meta_.member(key);
@@ -83,13 +96,18 @@ public:
     /** Whether the request set an option of RF's guidance or schedule. */
     bool sets_guidance() const {
         for (const auto & option : options_) {
-            if (option.first.rfind("tail_", 0) != 0 && option.first != "keep_tail" && option.first != "instructions") return true;
+            if (option.first.rfind("tail_", 0) != 0 && option.first != "keep_tail" && option.first != "instructions" && option.first != "voice_caption") {
+                return true;
+            }
         }
         return false;
     }
 
-    /** The RF request's guidance: `defaults`, the model file's, with what the request set. */
-    irodori::Guidance guidance(irodori::Guidance g) const {
+    /**
+     * The RF request's guidance: `defaults`, the model file's, with what the request set, as the engine reads the
+     * options of a model with v5's style caption (`style`) or without it.
+     */
+    irodori::Guidance guidance(irodori::Guidance g, bool style) const {
         for (const auto & [name, v] : options_) {
             if (name == "cfg_scale_text") g.text = (float) std::stod(v.text);
             else if (name == "cfg_scale_speaker") g.speaker = (float) std::stod(v.text);
@@ -104,8 +122,15 @@ public:
             else if (name == "speaker_kv_scale") g.speaker_kv_scale = (float) std::stod(v.text);
             else if (name == "speaker_kv_min_t") g.speaker_kv_min_t = (float) std::stod(v.text);
             else if (name == "speaker_kv_max_layers") g.speaker_kv_layers = std::stoi(v.text);
-            else if (name == "cfg_scale_instructions") g.caption = (float) std::stod(v.text);
+            else if (name == "cfg_scale_instructions") (style ? g.style : g.caption) = (float) std::stod(v.text);
+            else if (name == "cfg_min_t_instructions") g.style_min_t = std::stod(v.text);
+            else if (name == "cfg_scale_voice_caption") g.caption = (float) std::stod(v.text);
+            else if (name == "cfg_min_t_voice_caption") g.caption_min_t = std::stod(v.text);
+            else if (name == "cfg_scale_tag") g.tag = (float) std::stod(v.text);
+            else if (name == "cfg_min_t_tag") g.tag_min_t = std::stod(v.text);
         }
+        // v4 guides by its caption over the text's range.
+        if (!style) g.caption_min_t = g.min_t;
         return g;
     }
 
@@ -126,7 +151,15 @@ private:
                                               "truncation_factor", "rescale_k", "rescale_sigma", "speaker_uncond_mode", "sway_coeff",
                                               "keep_tail", "tail_window_size", "tail_std_threshold", "tail_mean_threshold",
                                               "speaker_kv_scale", "speaker_kv_min_t", "speaker_kv_max_layers", "instructions",
-                                              "cfg_scale_instructions"};
+                                              "cfg_scale_instructions", "voice_caption", "cfg_scale_voice_caption",
+                                              "cfg_min_t_voice_caption", "cfg_min_t_instructions", "cfg_scale_tag", "cfg_min_t_tag"};
+
+    std::string option(const std::string & key) const {
+        for (const auto & [name, v] : options_) {
+            if (name == key) return v.text;
+        }
+        return "";
+    }
 
     static irodori::GuidanceMode mode(const std::string & name) {
         for (size_t i = 0; i < std::size(irodori::kGuidanceModes); i++) {

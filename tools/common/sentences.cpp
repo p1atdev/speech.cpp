@@ -27,57 +27,10 @@ constexpr double kSentencePause = 0.9;
 /** The largest magnitude of a sample counted as silence, -40 dBFS. */
 constexpr float kSilent = 0.01f;
 
-/** The code point at `at` of `text` and its length in bytes; a byte that begins no valid sequence stands for itself. */
-std::pair<uint32_t, size_t> code_point(const std::string & text, size_t at) {
-    const auto b = (unsigned char) text[at];
-    const size_t n = b < 0x80 ? 1 : (b >> 5) == 6 ? 2 : (b >> 4) == 14 ? 3 : (b >> 3) == 30 ? 4 : 0;
-    if (n == 0 || at + n > text.size()) return {b, 1};
-    uint32_t c = n == 1 ? b : b & (0x7F >> n);
-    for (size_t i = 1; i < n; i++) {
-        const auto x = (unsigned char) text[at + i];
-        if ((x >> 6) != 2) return {b, 1};
-        c = (c << 6) | (x & 0x3F);
-    }
-    return {c, n};
-}
-
-/** A closing bracket or quotation mark, which stays with the sentence or the clause before it. */
-bool closes(uint32_t c) {
-    static const uint32_t marks[] = {0x300D, 0x300F, 0xFF09, 0x3011, 0x3015, 0x3009, 0x300B, 0xFF3D, 0xFF5D, 0xFF63,
-                                     0x201D, 0x2019, '"', '\'', ')', ']', '}'};
-    return std::find(std::begin(marks), std::end(marks), c) != std::end(marks);
-}
-
-/** A mark that ends a sentence or a clause wherever it stands: the full-width and half-width forms. */
-bool ends_anywhere(uint32_t c, Cut cut) {
-    if (cut == Cut::Sentences) return c == 0x3002 || c == 0xFF61 || c == 0xFF01 || c == 0xFF1F || c == 0xFF0E;
-    return c == 0x3001 || c == 0xFF64 || c == 0xFF0C || c == 0xFF1B;
-}
-
-/** A mark that ends a sentence or a clause where a space or the end follows it, so that 3.14 and 1,000 stay whole. */
-bool ends_before_space(uint32_t c, Cut cut) {
-    return cut == Cut::Sentences ? c == '.' || c == '!' || c == '?' : c == ',' || c == ';';
-}
-
-std::string trimmed(const std::string & text, size_t begin, size_t end) {
-    while (begin < end) {
-        const auto [c, n] = code_point(text, begin);
-        if (!python_space(c)) break;
-        begin += n;
-    }
-    while (end > begin) {
-        size_t start = end - 1;
-        while (start > begin && ((unsigned char) text[start] >> 6) == 2) start--;
-        if (!python_space(code_point(text, start).first)) break;
-        end = start;
-    }
-    return text.substr(begin, end - begin);
-}
-
 /** The first characters of `text` for a message, with an ellipsis where it goes on. */
 std::string excerpt(const std::string & text) {
     size_t at = 0;
-    for (int i = 0; i < 24 && at < text.size(); i++) at += code_point(text, at).second;
+    for (int i = 0; i < 24 && at < text.size(); i++) at += utf8_code_point(text, at).second;
     return at < text.size() ? text.substr(0, at) + "…" : text;
 }
 
@@ -165,8 +118,10 @@ bool too_long(const Failure & e) {
 class Speaker {
 public:
     Speaker(speech_model * model, const speech_model_info * info, const std::vector<RequestOption> & options, Split split,
-            speech_audio_callback on_audio, speech_progress_callback on_progress, void * user_data, Cancellation & cancellation)
+            speech_audio_callback on_audio, speech_progress_callback on_progress, void * user_data, Cancellation & cancellation,
+            const Preceding * preceding)
         : model_(model),
+          preceding_(preceding),
           options_(options),
           split_(split),
           on_progress_(on_progress),
@@ -205,6 +160,9 @@ private:
         speech_status status = SPEECH_OK;
         try {
             check(speech_request_set_text(r, text.c_str()));
+            if (preceding_ && spoken_.requests == 0) {
+                check(speech_request_set_audio(r, preceding_->samples.data(), preceding_->samples.size(), preceding_->sample_rate));
+            }
             apply_options(r, options_);
             if (on_progress_) check(speech_request_set_progress(r, on_progress_, user_data_));
             status = check(cancellation_.run(r, [&] { return speech_synthesize(r, Joiner::receive, &joiner_); }));
@@ -244,6 +202,7 @@ private:
     }
 
     speech_model * model_;
+    const Preceding * preceding_;
     std::vector<RequestOption> options_;
     Split split_;
     speech_progress_callback on_progress_;
@@ -256,44 +215,6 @@ private:
 };
 
 }  // namespace
-
-std::vector<std::string> cut_text(const std::string & text, Cut cut) {
-    std::vector<std::string> pieces;
-    const auto add = [&](size_t begin, size_t end) {
-        std::string piece = trimmed(text, begin, end);
-        if (!piece.empty()) pieces.push_back(std::move(piece));
-    };
-    size_t start = 0, at = 0;
-    while (at < text.size()) {
-        const auto [c, n] = code_point(text, at);
-        size_t end = 0;
-        if (cut == Cut::Words) {
-            if (python_space(c)) end = at + n;
-        } else if (cut == Cut::Sentences && (c == '\n' || c == '\r')) {
-            end = at + n;
-        } else if (ends_anywhere(c, cut) || ends_before_space(c, cut)) {
-            bool anywhere = false;
-            size_t after = at;
-            while (after < text.size()) {
-                const auto [d, m] = code_point(text, after);
-                if (!ends_anywhere(d, cut) && !ends_before_space(d, cut) && !closes(d)) break;
-                anywhere |= ends_anywhere(d, cut);
-                after += m;
-            }
-            if (anywhere || after == text.size() || python_space(code_point(text, after).first)) end = after;
-            else at = after;
-            if (!end) continue;
-        }
-        if (end) {
-            add(start, end);
-            start = at = end;
-        } else {
-            at += n;
-        }
-    }
-    add(start, text.size());
-    return pieces;
-}
 
 double longest_request_seconds(const speech_model_info * info) {
     double longest = INFINITY;
@@ -313,7 +234,7 @@ bool speaks_by_sentence(const speech_model_info * info) {
 
 std::optional<Spoken> speak_text(speech_model * model, const std::string & text, const std::vector<RequestOption> & options, Split split,
                                  speech_audio_callback on_audio, speech_progress_callback on_progress, void * user_data,
-                                 Cancellation & cancellation) {
+                                 Cancellation & cancellation, const Preceding * preceding) {
     const ModelInfo info = model_info(model);
-    return Speaker(model, info.get(), options, split, on_audio, on_progress, user_data, cancellation).speak_text(text);
+    return Speaker(model, info.get(), options, split, on_audio, on_progress, user_data, cancellation, preceding).speak_text(text);
 }

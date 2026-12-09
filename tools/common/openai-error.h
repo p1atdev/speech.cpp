@@ -21,9 +21,9 @@ struct ApiError {
  * The error of a failure of the library, by its category alone: invalid_argument, unsupported and out_of_range are
  * the request's (400, invalid_value, unsupported_parameter and unsupported_value), every other category the server's
  * (500, the category's name as the code). The param is the input at fault, "text" written as "input" and "audio" as
- * "file", the names OpenAI's requests give them.
+ * `audio`: "file", the name OpenAI's create transcription gives it, or the member of a request that gives it otherwise.
  */
-ApiError library_error(const Failure & failure);
+ApiError library_error(const Failure & failure, const char * audio = "file");
 
 /** The members of OpenAI's error object: {"message", "type", "param", "code"}. */
 std::string error_object(const ApiError & e);

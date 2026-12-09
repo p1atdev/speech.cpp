@@ -1,8 +1,10 @@
 // Checks the DiT and the sampler of Irodori-TTS against the official implementation on the dumps of
-// reference/irodori-tts/dump.py made with the same model (MF or RF), each with the guidance and schedule of its
-// request: the schedule, the timestep condition and every block of the first step, the speaker noise of a request
-// that asks for it, then every step's velocity (after the guidance and the rescaling for RF) from the dump's own
-// latent before it, then the whole sampler from the dump's noise. The DiT attends as it chooses on the device, or as the
+// reference/irodori-tts/dump.py or reference/irodori-tts-v5/dump.py made with the same model (MF or RF), each with the
+// guidance and schedule of its request: the schedule, the timestep condition and every block of the first step, the
+// speaker noise of a request that asks for it, then every step's velocity (after the guidance and the rescaling for RF)
+// from the dump's own latent before it, and for v5's dumps each branch of each guided step, named by the condition it
+// leaves out, then the whole sampler from the dump's noise. The conditions are the dump's: the text, the text without its
+// tags, the speaker, the captions and a continuation's history. The DiT attends as it chooses on the device, or as the
 // last argument forces it, so that both attentions are checked on a GPU.
 //
 // usage: irodori-dit-check <model.gguf> <reference out dir> [gpu|cpu|device name] [flash|products]
@@ -24,6 +26,20 @@
 #include "weight-types.h"
 
 using namespace irodori;
+
+namespace {
+
+/** The condition a branch leaves out, by the name dump.py gives it, or "" for the branch with every condition. */
+std::string left_out(const Branch & b) {
+    if (!b.text) return "text";
+    if (!b.tags) return "tag";
+    if (b.speaker != Branch::Speaker::Kept) return "speaker";
+    if (!b.caption) return "voice";
+    if (!b.style) return "style";
+    return "";
+}
+
+}  // namespace
 
 int main(int argc, char ** argv) {
     const std::vector<std::string> args = utf8_args(argc, argv);
@@ -61,15 +77,34 @@ int main(int argc, char ** argv) {
                 std::printf("%s: skipped, the file lacks the caption's encoder that instructions need\n", d.dir().filename().u8string().c_str());
                 continue;
             }
-            // A request without a caption attends to none.
-            const Npy caption = d.caption() ? npy("caption_state.npy") : Npy{};
-            Conditions c{text.f32, (int) text.shape[0], speaker.f32, d.reference() ? (int) speaker.shape[0] : 0, {},
-                         caption.f32, d.caption() ? (int) caption.shape[0] : 0};
+            // A request without a condition attends to none of it.
+            Conditions c;
+            c.text = text.f32;
+            c.text_tokens = (int) text.shape[0];
+            if (d.reference()) {
+                c.speaker = speaker.f32;
+                c.speaker_tokens = (int) speaker.shape[0];
+            }
+            const auto condition = [&](const char * file, std::vector<float> & values, int & tokens) {
+                if (!d.has(file)) return;
+                const Npy a = npy(file);
+                values = a.f32;
+                tokens = (int) a.shape[0];
+            };
+            condition("caption_state.npy", c.caption, c.caption_tokens);
+            condition("style_state.npy", c.style, c.style_tokens);
+            condition("untagged_state.npy", c.untagged, c.untagged_tokens);
+            condition("prefix_state.npy", c.prefix, c.prefix_tokens);
+            if (c.prefix_tokens) {
+                c.prefix_patch = (int) model.u32("irodori-tts.prefix.patch_size");
+                c.target_start = (int) d.number("history_frames", -1);
+            }
+            const Sampler::Present present{d.reference(), c.caption_tokens > 0, c.style_tokens > 0, c.untagged_tokens > 0};
+            const bool style = model.boolean("irodori-tts.style_condition");
             const int frames = (int) noise.shape[0], steps = (int) times.shape[0];
             const size_t n = (size_t) frames * dit.latent_dim();
             std::printf("%s (%d frames, %d steps)\n", d.dir().filename().u8string().c_str(), frames, steps);
-            const Guidance guidance =
-                sampler.check(dit.meanflow() ? sampler.guidance() : d.guidance(sampler.guidance()), steps, d.reference(), d.caption());
+            const Guidance guidance = sampler.check(dit.meanflow() ? sampler.guidance() : d.guidance(sampler.guidance(), style), steps, present);
             // The dump's times and the 0 the last step ends at.
             std::vector<float> dumped = times.f32;
             dumped.push_back(0.0f);
@@ -99,7 +134,7 @@ int main(int argc, char ** argv) {
             Graph g;
             std::vector<ggml_tensor *> hidden;
             ggml_tensor * cond_out = nullptr;
-            g.output(dit.build(g, x0, frames, t0, t0 - t1, c, sampler.branches(0, t0, guidance), sampler.speaker_scale(guidance, dumped, 0), &hidden,
+            g.output(dit.build(g, x0, frames, t0, t0 - t1, c, sampler.branches(0, t0, guidance, c.untagged_tokens > 0), sampler.speaker_scale(guidance, dumped, 0), &hidden,
                                &cond_out));
             g.output(cond_out);
             for (ggml_tensor * h : hidden) g.output(h);
@@ -115,18 +150,64 @@ int main(int argc, char ** argv) {
             }
             print_diff("  worst block of step 0", worst_block);
 
-            Diff worst_step;
-            int worst_index = 0;
+            // v5's dumps hold each guided step's branches, and meta.json names the condition each leaves out.
+            const Npy dumped_branches = d.has("dit_branches.npy") ? npy("dit_branches.npy") : Npy{};
+            const std::vector<std::vector<std::string>> names = d.branches();
+            Diff worst_step, worst_branch;
+            int worst_index = 0, guided = 0;
+            size_t row = 0;
+            std::string worst_name;
             for (int i = 0; i < steps; i++) {
                 const std::vector<float> x(i == 0 ? x0 : std::vector<float>(xs.f32.begin() + (i - 1) * n, xs.f32.begin() + i * n));
-                const std::vector<float> v = sampler.velocity(c, x, frames, dumped, i, guidance);
+                std::vector<float> outs;
+                const std::vector<float> v = sampler.velocity(c, x, frames, dumped, i, guidance, &outs);
                 const Diff dv = compare(v.data(), &velocity.f32[i * n], n);
                 if (dv.snr_db < worst_step.snr_db) {
                     worst_step = dv;
                     worst_index = i;
                 }
+                const std::vector<Branch> ours = sampler.branches(i, dumped[i], guidance, c.untagged_tokens > 0);
+                if (dumped_branches.f32.empty() || ours.size() == 1) continue;
+                if (guided >= (int) names.size()) {
+                    std::printf("  step %d guides, and the official's guided %zu steps\n", i, names.size());
+                    ok = false;
+                    continue;
+                }
+                std::vector<std::string> want{""};
+                want.insert(want.end(), names[guided].begin(), names[guided].end());
+                guided++;
+                for (const std::string & name : want) {
+                    const auto it = std::find_if(ours.begin(), ours.end(), [&](const Branch & b) { return left_out(b) == name; });
+                    if (it == ours.end()) {
+                        std::printf("  step %d: the official's branch without %s is not one of the port's\n", i, name.c_str());
+                        ok = false;
+                        row++;
+                        continue;
+                    }
+                    const Diff db = compare(&outs[(size_t) (it - ours.begin()) * n], &dumped_branches.f32[row * n], n);
+                    row++;
+                    if (db.snr_db < worst_branch.snr_db) {
+                        worst_branch = db;
+                        worst_name = "step " + std::to_string(i) + (name.empty() ? ", every condition" : ", without " + name);
+                    }
+                }
+                if (ours.size() != want.size()) {
+                    std::printf("  step %d: the port runs %zu branches and the official %zu\n", i, ours.size(), want.size());
+                    ok = false;
+                }
             }
             print_diff("  worst step, step " + std::to_string(worst_index), worst_step);
+            // Measured on an Apple M5 for v5's dumps (2026-12-08): each step from the official's inputs lies 42.7 to
+            // 54.6 dB from the official's on Metal with flash attention and 30.1 to 45.2 dB with the two products. A
+            // wrong operation gives a few dB.
+            ok = ok && worst_step.snr_db > 20;
+            if (!dumped_branches.f32.empty()) {
+                print_diff("  worst branch, " + worst_name, worst_branch);
+                if (guided != (int) names.size()) {
+                    std::printf("  the port guided %d steps and the official %zu\n", guided, names.size());
+                    ok = false;
+                }
+            }
 
             const auto start = std::chrono::steady_clock::now();
             const std::vector<float> final_x = sampler.sample(c, noise.f32, frames, steps, guidance);
@@ -142,14 +223,18 @@ int main(int argc, char ** argv) {
             // worst step lies 31 dB from the official on Metal with the two products, whose kernel rounds the keys
             // to half precision, as far as on the CPU with the keys alone rounded, and 48 to 51 dB with flash attention,
             // which keeps them in float32. A wrong operation gives a few dB.
-            ok = ok && df.snr_db > 15;
+            // v5's ref-tags guides the text, the tags, the speaker and the style at scales of 3 to 5, which carry a
+            // step's rounding about 39 dB further: its sampled latent lies 52 dB from the official on the CPU in F32
+            // while each step lies 90 dB from it, and 9.7 dB with flash attention and 8.8 dB with the two products on
+            // Metal while each step lies 48.6 and 30.1 dB from it (2026-12-08). Qwen3-ASR 1.7B hears the same
+            // sentence in the official's audio and in Metal's.
+            ok = ok && df.snr_db > (d.dir().filename() == "ref-tags" ? 5 : 15);
             if (!dit.meanflow() && d.sets_guidance()) {
                 // The request's guidance must move the latent further from the default's than the port is from the
                 // runtime, or a port that ignored it would pass.
                 Conditions plain = c;
                 plain.speaker_noise.clear();
-                const std::vector<float> default_x =
-                    sampler.sample(plain, noise.f32, frames, steps, sampler.check(sampler.guidance(), steps, d.reference(), d.caption()));
+                const std::vector<float> default_x = sampler.sample(plain, noise.f32, frames, steps, sampler.check(sampler.guidance(), steps, present));
                 const Diff dd = compare(default_x.data(), &xs.f32[(steps - 1) * n], n);
                 // Printed as the distance it is, not as an SNR: here a low SNR is what the check wants, and checks/run.py
                 // shows a check's least SNR as its result.

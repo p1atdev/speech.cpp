@@ -12,6 +12,7 @@
 
 #include "api.h"
 #include "backend.h"
+#include "cohere-transcribe/layout.h"
 #include "drama3/layout.h"
 #include "error.h"
 #include "fastconformer/layout.h"
@@ -53,6 +54,9 @@ const Family families[] = {
 #endif
 #ifdef SPEECH_FAMILY_QWEN3_ASR
     {SPEECH_TASK_RECOGNITION, qwen3_asr::layout, describe_qwen3_asr, load_qwen3_asr, nullptr},
+#endif
+#ifdef SPEECH_FAMILY_COHERE_TRANSCRIBE
+    {SPEECH_TASK_RECOGNITION, cohere_transcribe::layout, describe_cohere_transcribe, load_cohere_transcribe, nullptr},
 #endif
 #ifdef SPEECH_FAMILY_NEMOTRON_TRANSCRIBE
     {SPEECH_TASK_RECOGNITION, nemotron_transcribe::layout, describe_nemotron_transcribe, load_nemotron_transcribe, nullptr},
@@ -164,6 +168,14 @@ const OptionName vocabulary[] = {
     {"eop_bias", SPEECH_TYPE_FLOAT},
     {"speak_first", SPEECH_TYPE_BOOL},
     {"chunk_size_ms", SPEECH_TYPE_INT},
+    {"transcript_mode", SPEECH_TYPE_STRING},
+    {"voice_caption", SPEECH_TYPE_STRING},
+    {"cfg_scale_voice_caption", SPEECH_TYPE_FLOAT},
+    {"cfg_min_t_voice_caption", SPEECH_TYPE_FLOAT},
+    {"cfg_min_t_instructions", SPEECH_TYPE_FLOAT},
+    {"cfg_scale_tag", SPEECH_TYPE_FLOAT},
+    {"cfg_min_t_tag", SPEECH_TYPE_FLOAT},
+    {"original_text", SPEECH_TYPE_STRING},
 };
 constexpr size_t kOptions = sizeof vocabulary / sizeof vocabulary[0];
 
@@ -198,7 +210,7 @@ ggml_backend_dev_t device_at(size_t index) {
 
 }  // namespace
 
-speech_stop Engine::speak(const std::string &, const RequestValues &, Run &) {
+speech_stop Engine::speak(const std::string &, const std::vector<float> &, const RequestValues &, Run &) {
     throw std::logic_error("the family's engine does not speak, though the table of families says it does");
 }
 

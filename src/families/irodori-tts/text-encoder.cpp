@@ -25,6 +25,7 @@ TextEncoder::TextEncoder(const ModelFile & m) : m_(m) {
     layers_ = (int) m.u32("irodori-tts.text.num_layers");
     dim_ = (int) m.u32("irodori-tts.text.dim");
     max_tokens_ = (int) m.u32("irodori-tts.text.max_tokens");
+    own_caption_backbone_ = m.boolean("irodori-tts.caption_condition") && m.str("irodori-tts.caption.backbone") == "own";
     eps_ = m.f32("irodori-tts.text.norm_eps");
     norm_eps_ = m.f32("irodori-tts.norm_eps");
     theta_global_ = m.f32("irodori-tts.text.rope_theta_global");
@@ -46,11 +47,12 @@ TextEncoder::TextEncoder(const ModelFile & m) : m_(m) {
 
 ggml_tensor * TextEncoder::build(Graph & g, const std::vector<int32_t> & ids, Condition condition, std::vector<ggml_tensor *> * layers) const {
     ggml_context * ctx = g.ctx();
-    ggml_tensor * x = gemma_ ? t5gemma2(g, ids, layers) : modernbert(g, ids, layers);
+    const bool own = condition != Condition::Text && own_caption_backbone_;
+    ggml_tensor * x = gemma_ ? t5gemma2(g, ids, layers) : modernbert(g, ids, own ? "caption." : "text.", layers);
     auto linear = [&](ggml_tensor * in, const std::string & name) {
         return ggml_add(ctx, mul_mat(ctx, m_.tensor(name + ".weight"), in), m_.tensor(name + ".bias"));
     };
-    const std::string c = condition == Condition::Text ? "text." : "caption.";
+    const std::string c = condition == Condition::Text ? "text." : condition == Condition::Caption ? "caption." : "style.";
     ggml_tensor * p = linear(x, c + "proj");
     ggml_tensor * r = ggml_mul(ctx, ggml_rms_norm(ctx, x, norm_eps_), m_.tensor(c + "proj.res_norm"));
     r = ggml_silu(ctx, linear(r, c + "proj.res_up"));
@@ -58,7 +60,8 @@ ggml_tensor * TextEncoder::build(Graph & g, const std::vector<int32_t> & ids, Co
     return ggml_mul(ctx, ggml_rms_norm(ctx, p, norm_eps_), m_.tensor(c + "norm"));
 }
 
-ggml_tensor * TextEncoder::modernbert(Graph & g, const std::vector<int32_t> & ids, std::vector<ggml_tensor *> * layers) const {
+ggml_tensor * TextEncoder::modernbert(Graph & g, const std::vector<int32_t> & ids, const std::string & prefix,
+                                      std::vector<ggml_tensor *> * layers) const {
     ggml_context * ctx = g.ctx();
     const int64_t n = (int64_t) ids.size();
     auto layer_norm = [&](ggml_tensor * x, const std::string & w) { return ggml_mul(ctx, ggml_norm(ctx, x, eps_), m_.tensor(w)); };
@@ -71,11 +74,11 @@ ggml_tensor * TextEncoder::modernbert(Graph & g, const std::vector<int32_t> & id
         for (int64_t k = 0; k < n; k++) window[q * n + k] = std::llabs(q - k) <= window_ ? 0.0f : -INFINITY;
     ggml_tensor * local_mask = g.input(window, n, n);
 
-    ggml_tensor * x = ggml_get_rows(ctx, m_.tensor("text.embd"), g.input(ids, n));
-    x = layer_norm(x, "text.embd_norm");
+    ggml_tensor * x = ggml_get_rows(ctx, m_.tensor(prefix + "embd"), g.input(ids, n));
+    x = layer_norm(x, prefix + "embd_norm");
     if (layers) layers->push_back(x);
     for (int l = 0; l < layers_; l++) {
-        const std::string b = "text.blk." + std::to_string(l) + ".";
+        const std::string b = prefix + "blk." + std::to_string(l) + ".";
         const bool global = global_.at(l) != 0;
         ggml_tensor * h = l == 0 ? x : layer_norm(x, b + "attn_norm");
         ggml_tensor * q = ggml_reshape_3d(ctx, mul_mat(ctx, m_.tensor(b + "attn_q"), h), head_dim_, heads_, n);
@@ -99,7 +102,7 @@ ggml_tensor * TextEncoder::modernbert(Graph & g, const std::vector<int32_t> & id
         x = ggml_add(ctx, x, mul_mat_f32_activations(ctx, m_.tensor(b + "ffn_down"), h));
         if (layers && l + 1 < layers_) layers->push_back(x);
     }
-    x = layer_norm(x, "text.final_norm");
+    x = layer_norm(x, prefix + "final_norm");
     if (layers) layers->push_back(x);
     return x;
 }

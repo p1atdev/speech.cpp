@@ -129,8 +129,10 @@ public:
      */
     void upgrade_u32(const std::string & key, uint32_t value);
     void upgrade_f32(const std::string & key, float value);
+    void upgrade_f64(const std::string & key, double value);
     void upgrade_bool(const std::string & key, bool value);
     void upgrade_str(const std::string & key, const std::string & value);
+    void upgrade_u8_array(const std::string & key, const std::vector<uint8_t> & values);
     void upgrade_i32_array(const std::string & key, const std::vector<int32_t> & values);
     void upgrade_f32_array(const std::string & key, const std::vector<float> & values);
     void upgrade_str_array(const std::string & key, const std::vector<std::string> & values);

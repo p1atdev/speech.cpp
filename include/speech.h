@@ -62,7 +62,7 @@ extern "C" {
  * version and a minor version of m or more. Version 4.0 is first released with speech.cpp 0.10.0, and a declaration
  * added since says the version that added it.
  */
-#define SPEECH_API_VERSION_MINOR 4
+#define SPEECH_API_VERSION_MINOR 6
 
 /** The SPEECH_API_VERSION_MAJOR the library was built with, for a caller that loads it at run time. */
 SPEECH_API int speech_api_version_major(void);
@@ -278,7 +278,7 @@ typedef enum speech_option {
     /**
      * "instructions", a string: how to speak the text, described in words ("怒った口調で", "Speak slowly and softly."), as
      * OpenAI's speech API names it, for a model trained to follow such a description, which may describe the voice too
-     * (Irodori-TTS's caption); "" (the neutral value) gives none. One too long for the model is refused when the request
+     * (Irodori-TTS v4's caption, where v5 takes voice_caption for the voice); "" (the neutral value) gives none. One too long for the model is refused when the request
      * runs, naming the option.
      */
     SPEECH_OPT_INSTRUCTIONS = 20,
@@ -562,7 +562,52 @@ typedef enum speech_option {
      * frames seeing those after it within the chunk, one of the chunks its model card lists; a larger chunk is more
      * accurate and waits longer for its words. Added in 4.4.
      */
-    SPEECH_OPT_CHUNK_SIZE_MS = 76
+    SPEECH_OPT_CHUNK_SIZE_MS = 76,
+    /**
+     * "transcript_mode", a string: the style of a recognition's text, one of the modes its model declares: "verbatim"
+     * keeps fillers and repetitions, "clean" leaves them out. Added in 4.5.
+     */
+    SPEECH_OPT_TRANSCRIPT_MODE = 77,
+    /**
+     * "voice_caption", a string: the voice to speak in, described in words ("落ち着いた低い声の男性"), for a model trained
+     * to make a voice of such a description, in a request without a reference recording (the voice "none"); "" (the
+     * neutral value) gives none. One too long for the model is refused when the request runs, naming the option. Added
+     * in 4.6.
+     */
+    SPEECH_OPT_VOICE_CAPTION = 78,
+    /**
+     * "cfg_scale_voice_caption", a number of 0 or more: how strongly a guided sampler follows the voice caption, as
+     * cfg_scale_text. Added in 4.6.
+     */
+    SPEECH_OPT_CFG_SCALE_VOICE_CAPTION = 79,
+    /**
+     * "cfg_min_t_voice_caption", a number from 0 to 1: the earliest time of the guidance by the voice caption, which
+     * runs to cfg_max_t, as cfg_min_t says. Added in 4.6.
+     */
+    SPEECH_OPT_CFG_MIN_T_VOICE_CAPTION = 80,
+    /**
+     * "cfg_min_t_instructions", a number from 0 to 1: the earliest time of the guidance by the instructions, as
+     * cfg_min_t_voice_caption. Added in 4.6.
+     */
+    SPEECH_OPT_CFG_MIN_T_INSTRUCTIONS = 81,
+    /**
+     * "cfg_scale_tag", a number of 0 or more: how strongly a guided sampler follows the tags written in the text, such as
+     * "[laughs]" or "<whisper>...</whisper>", against a branch of the batch that reads the text without them; it takes
+     * the place of cfg_scale_text while its guidance runs. It applies to a text with tags, and a text without them
+     * leaves it unused. Added in 4.6.
+     */
+    SPEECH_OPT_CFG_SCALE_TAG = 82,
+    /**
+     * "cfg_min_t_tag", a number from 0 to 1: the earliest time of the guidance by the tags, as cfg_min_t_voice_caption.
+     * Added in 4.6.
+     */
+    SPEECH_OPT_CFG_MIN_T_TAG = 83,
+    /**
+     * "original_text", a string: the text of the audio a synthesis continues, which speech_request_set_audio() gives;
+     * the speech goes on from that audio in its voice and way of speaking, as one with it. A model that takes it takes
+     * both or neither. Added in 4.6.
+     */
+    SPEECH_OPT_ORIGINAL_TEXT = 84
 } speech_option;
 
 /** The type of an option's values, which names the setter that takes them. */
@@ -1103,10 +1148,11 @@ SPEECH_API speech_status speech_request_set_text(speech_request * request, const
 
 /**
  * The audio a recognition request recognizes, a detection request finds speech in, a diarization request diarizes or an
- * enhancement request enhances: `n_samples` mono samples, nominally within [-1, 1], at `sample_rate` Hz, copied. Audio
- * at a rate other than the model's is resampled to it when the request runs; an enhancement model, whose sample rate is
- * 0, enhances it at its own rate or the request's bwe. At least one sample is needed. A synthesis model is
- * SPEECH_ERROR_UNSUPPORTED.
+ * enhancement request enhances, or that a synthesis request continues: `n_samples` mono samples, nominally within
+ * [-1, 1], at `sample_rate` Hz, copied. Audio at a rate other than the model's is resampled to it when the request
+ * runs; an enhancement model, whose sample rate is 0, enhances it at its own rate or the request's bwe. At least one
+ * sample is needed. A synthesis request continues it with the option original_text, its text, and a synthesis model
+ * that does not take original_text is SPEECH_ERROR_UNSUPPORTED. Changed in 4.6 for synthesis.
  */
 SPEECH_API speech_status speech_request_set_audio(speech_request * request, const float * samples, size_t n_samples,
                                                   int sample_rate);

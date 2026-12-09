@@ -14,9 +14,9 @@ namespace {
 const char * const kTypes = "synthesize, chunk, transcribe, enhance, dialogue, hang_up, add_voice, info, count_tokens or cancel";
 
 /** The requests a model of `task` takes, for a message that refuses another. */
-std::string requests_of(speech_task task) {
+std::string requests_of(speech_task task, bool continues_audio) {
     switch (task) {
-        case SPEECH_TASK_SYNTHESIS: return "synthesize";
+        case SPEECH_TASK_SYNTHESIS: return continues_audio ? "chunk and synthesize" : "synthesize";
         case SPEECH_TASK_RECOGNITION: return "chunk and transcribe";
         case SPEECH_TASK_ENHANCEMENT: return "chunk and enhance";
         case SPEECH_TASK_DIALOGUE: return "dialogue, chunk and hang_up";
@@ -295,20 +295,25 @@ void Inbox::cancel(const std::string & id) {
 
 void Inbox::request(Job::Kind kind, const std::string & type, const std::string & id, const JsonValue & message) {
     const std::string invalid = speech_status_name(SPEECH_ERROR_INVALID_ARGUMENT);
-    if (in_flight(id)) {
+    // On a synthesis model, a synthesize after chunks under its id ends them: the audio its speech continues, or the
+    // chunks a model that continues none refused. On a model of another task it is refused as any synthesize is.
+    const bool synthesis = kind == Job::Kind::Synthesize && task_ == SPEECH_TASK_SYNTHESIS;
+    if (synthesis && dropping_.erase(id)) return;
+    const bool continues = synthesis && continues_audio_ && in_flight(id) && pending_[id].state == Pending::State::Collecting;
+    if (in_flight(id) && !continues) {
         reply_error(nullptr, invalid, "id", "a request under the id " + json_string(id) + " has not had its answer; give the " + type +
                                                 " an id that no request in flight has");
         return;
     }
     if (kind == Job::Kind::Synthesize && task_ != SPEECH_TASK_SYNTHESIS) {
         reply_error(&id, speech_status_name(SPEECH_ERROR_UNSUPPORTED), "type",
-                    model_name_ + " is a model of speech " + task_name(task_) + ", which takes " + requests_of(task_) +
+                    model_name_ + " is a model of speech " + task_name(task_) + ", which takes " + requests_of(task_, continues_audio_) +
                         "; synthesize needs a synthesis model");
         return;
     }
     if (kind == Job::Kind::Converse && task_ != SPEECH_TASK_DIALOGUE) {
         reply_error(&id, speech_status_name(SPEECH_ERROR_UNSUPPORTED), "type",
-                    model_name_ + " is a model of speech " + task_name(task_) + ", which takes " + requests_of(task_) +
+                    model_name_ + " is a model of speech " + task_name(task_) + ", which takes " + requests_of(task_, continues_audio_) +
                         "; dialogue needs a dialogue model");
         return;
     }
@@ -333,20 +338,32 @@ void Inbox::request(Job::Kind kind, const std::string & type, const std::string 
     }
     std::vector<std::string> members = {"type", "id"};
     if (kind == Job::Kind::Synthesize || kind == Job::Kind::CountTokens) members.push_back("text");
+    if (continues) members.push_back("sample_rate");
     if (kind == Job::Kind::AddVoice) members.insert(members.end(), {"name", "path"});
     std::string option, problem;
     if (!read_options(message, members, kind == Job::Kind::Synthesize, job.options, option, problem)) {
+        if (continues) pending_.erase(id);
         reply_error(&id, invalid, option, problem);
         return;
     }
+    if (continues) {
+        int64_t rate = 0;
+        if (!count_member(message, "sample_rate", 1, "the rate of the chunks' audio in Hz", rate, problem)) {
+            pending_.erase(id);
+            reply_error(&id, invalid, "sample_rate", problem);
+            return;
+        }
+        job.sample_rate = (int) rate;
+    }
     for (const std::string & name : members) {
-        if (name == "type" || name == "id") continue;
+        if (name == "type" || name == "id" || name == "sample_rate") continue;
         const std::string * value = string_member(message, name.c_str(), problem);
         if (!value && problem.empty()) {
             const char * what = name == "text" ? "the text" : name == "name" ? "the voice's name" : "the voice file or WAVE file";
             problem = type + " needs \"" + name + "\", " + what;
         }
         if (!value) {
+            if (continues) pending_.erase(id);
             reply_error(&id, invalid, name, problem);
             return;
         }
@@ -356,7 +373,14 @@ void Inbox::request(Job::Kind kind, const std::string & type, const std::string 
         protocol_.line(at_once_(job));
         return;
     }
-    job.serial = open(id, Pending::State::Waiting).serial;
+    if (continues) {
+        Pending & p = pending_[id];
+        job.pcm = std::move(p.pcm);
+        job.serial = p.serial;
+        p.state = Pending::State::Waiting;
+    } else {
+        job.serial = open(id, Pending::State::Waiting).serial;
+    }
     queue(std::move(job));
 }
 
@@ -373,14 +397,14 @@ void Inbox::chunk(const std::string & id, const JsonValue & message) {
     }
     if (in_flight(id) && pending_[id].state != Pending::State::Collecting) {
         reply_error(nullptr, speech_status_name(SPEECH_ERROR_INVALID_ARGUMENT), "id",
-                    "the request " + json_string(id) + " has had its transcribe or enhance, or takes no chunks; send a request's chunks before "
-                    "its transcribe or enhance, under an id that no other request in flight has");
+                    "the request " + json_string(id) + " has had its transcribe, enhance or synthesize, or takes no chunks; send a request's "
+                    "chunks before that line, under an id that no other request in flight has");
         return;
     }
-    if (!in_flight(id) && task_ != SPEECH_TASK_RECOGNITION && task_ != SPEECH_TASK_ENHANCEMENT) {
+    if (!in_flight(id) && task_ != SPEECH_TASK_RECOGNITION && task_ != SPEECH_TASK_ENHANCEMENT && !(task_ == SPEECH_TASK_SYNTHESIS && continues_audio_)) {
         reply_error(&id, speech_status_name(SPEECH_ERROR_UNSUPPORTED), "type",
-                    model_name_ + " is a model of speech " + task_name(task_) + ", which takes " + requests_of(task_) +
-                        "; chunk needs a recognition, enhancement or dialogue model");
+                    model_name_ + " is a model of speech " + task_name(task_) + ", which takes " + requests_of(task_, continues_audio_) +
+                        "; chunk needs a recognition, enhancement or dialogue model, or a synthesis model that continues audio");
         dropping_.insert(id);
         return;
     }
@@ -413,7 +437,7 @@ void Inbox::dialogue_chunk(const std::string & id, const JsonValue & message) {
 void Inbox::hang_up(const std::string & id) {
     if (task_ != SPEECH_TASK_DIALOGUE) {
         reply_error(nullptr, speech_status_name(SPEECH_ERROR_UNSUPPORTED), "type",
-                    model_name_ + " is a model of speech " + task_name(task_) + ", which takes " + requests_of(task_) +
+                    model_name_ + " is a model of speech " + task_name(task_) + ", which takes " + requests_of(task_, continues_audio_) +
                         "; hang_up ends a conversation of a dialogue model");
         return;
     }
@@ -477,7 +501,7 @@ void Inbox::end_chunks(Job::Kind kind, const std::string & id, const JsonValue &
         // The chunks before it, which a model of the other task that takes chunks has gathered, end with the request.
         pending_.erase(id);
         reply_error(&id, speech_status_name(SPEECH_ERROR_UNSUPPORTED), "type",
-                    model_name_ + " is a model of speech " + task_name(task_) + ", which takes " + requests_of(task_) + "; " + type + " needs " +
+                    model_name_ + " is a model of speech " + task_name(task_) + ", which takes " + requests_of(task_, continues_audio_) + "; " + type + " needs " +
                         (enhance ? "an enhancement model" : "a recognition model"));
         return;
     }

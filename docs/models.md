@@ -15,6 +15,7 @@ first time. `speech models` prints the same list, with what is already fetched.
 | [`irodori-tts-mf`](https://huggingface.co/sakasegawa/Irodori-TTS-v4.1-Small-MF-GGUF) | synthesis | ja | `Irodori-TTS-866M-MF-v4.1-F16.gguf`, 1.92 GB | F16 Q8_0 Q6_K Q5_K Q4_K | [Irodori-TTS](models/irodori-tts.md) |
 | [`irodori-tts`](https://huggingface.co/sakasegawa/Irodori-TTS-v4.1-Small-GGUF) | synthesis | ja | `Irodori-TTS-859M-v4.1-F16.gguf`, 1.91 GB | F16 Q8_0 Q6_K Q5_K Q4_K | [Irodori-TTS](models/irodori-tts.md) |
 | [`irodori-tts-large`](https://huggingface.co/sakasegawa/Irodori-TTS-v4-Large-GGUF) | synthesis | ja | `Irodori-TTS-3.4B-v4-Q8_0.gguf`, 3.88 GB | F16 Q8_0 Q6_K Q5_K Q4_K | [Irodori-TTS](models/irodori-tts.md) |
+| [`irodori-tts-v5`](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-GGUF) | synthesis | ja | `Irodori-TTS-1.3B-v5-Q8_0.gguf`, 1.66 GB | Q8_0 F16 Q6_K Q5_K Q4_K | [Irodori-TTS](models/irodori-tts.md) |
 | [`drama-3`](https://huggingface.co/sakasegawa/drama-3-GGUF) | synthesis | 83 languages | `Drama-35B-A3B-v3-Q4_K.gguf`, 20.8 GB | F16 Q8_0 Q6_K Q5_K Q4_K | [Drama 3](models/drama3.md), built with Fish Audio |
 | [`qwen3-asr-0.6b`](https://huggingface.co/sakasegawa/Qwen3-ASR-0.6B-GGUF) | recognition | 30 languages | `Qwen3-ASR-0.6B-Q8_0.gguf`, 0.84 GB | Q8_0 Q6_K Q5_K Q4_K | [Qwen3-ASR](models/qwen3-asr.md) |
 | [`qwen3-asr-1.7b`](https://huggingface.co/sakasegawa/Qwen3-ASR-1.7B-GGUF) | recognition | 30 languages | `Qwen3-ASR-1.7B-Q8_0.gguf`, 2.18 GB | Q8_0 Q6_K Q5_K Q4_K | [Qwen3-ASR](models/qwen3-asr.md) |
@@ -27,6 +28,8 @@ first time. `speech models` prints the same list, with what is already fetched.
 | [`nemotron-3.5-asr-streaming-0.6b`](https://huggingface.co/sakasegawa/nemotron-3.5-asr-streaming-0.6b-GGUF) | recognition | 28 languages | `nemotron-3.5-asr-streaming-0.6B-Q8_0.gguf`, 0.68 GB | F16 Q8_0 Q6_K Q5_K Q4_K | [Nemotron 3.5 ASR Streaming](models/nemotron-asr-streaming.md) |
 | [`nemotron-3.5-asr-streaming-0.6b-ja-dialogue`](https://huggingface.co/sakasegawa/nemotron-3.5-asr-streaming-0.6b-ja-dialogue-GGUF) | recognition | ja | `nemotron-3.5-asr-streaming-0.6B-ja-dialogue-Q8_0.gguf`, 0.68 GB | F16 Q8_0 Q6_K Q5_K Q4_K | [Nemotron 3.5 ASR Streaming](models/nemotron-asr-streaming.md) |
 | [`nemotron-3.5-transcribe`](https://huggingface.co/sakasegawa/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-GGUF) | recognition | 40 languages | `NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-IQ4_NL.gguf`, 19.0 GB | F16 Q8_0 IQ4_NL | [Nemotron 3.5 Transcribe](models/nemotron-transcribe.md) |
+| [`cohere-transcribe-2.0`](https://huggingface.co/sakasegawa/cohere-transcribe-2.0-GGUF) | recognition | 14 languages | `cohere-transcribe-2.1B-v2.0-Q8_0.gguf`, 2.29 GB | F16 Q8_0 Q6_K Q5_K Q4_K | [Cohere Transcribe](models/cohere-transcribe.md) |
+| [`cohere-transcribe-2.0-nano`](https://huggingface.co/sakasegawa/cohere-transcribe-2.0-nano-GGUF) | recognition | 14 languages | `cohere-transcribe-456M-v2.0-Q8_0.gguf`, 0.49 GB | F16 Q8_0 Q6_K Q5_K Q4_K | [Cohere Transcribe](models/cohere-transcribe.md) |
 | [`silero-vad`](https://huggingface.co/sakasegawa/silero-vad-GGUF) | detection | any | `silero-vad-309K-v6.2-F32.gguf`, 1.2 MB | F32 | [Silero VAD](models/silero-vad.md) |
 | [`nemotron-3-diarization`](https://huggingface.co/sakasegawa/Nemotron-3-Diarization-GGUF) | diarization | any | `Nemotron-3-Diarization-99M-Q8_0.gguf`, 106 MB | F32 F16 Q8_0 | [Nemotron 3 Diarization](models/nemotron-diarization.md) |
 | [`re-use`](https://huggingface.co/sakasegawa/NVIDIA-NemotronLabs-RE-USE-GGUF) | enhancement | any | `NVIDIA-NemotronLabs-RE-USE-10M-F32.gguf`, 38.5 MB | F32 | [RE-USE](models/re-use.md) |
@@ -116,7 +119,7 @@ A voice's name is case-sensitive, and may be neither a voice of the model nor `n
 - A model's languages are BCP 47 tags: two letters, or three for a language without a two-letter code (`yue`, `fil`).
 - A request's `language` is one of them, a region or script of one (`ja-JP`, `zh-Hant`), or `auto`, the default, which
   leaves the choice to the model. Any other language is refused.
-- Qwen3-TTS, Qwen3-ASR and Nemotron 3.5 ASR Streaming are steered by the language, and Haru writes its character card
+- Qwen3-TTS, Qwen3-ASR, Nemotron 3.5 ASR Streaming and Cohere Transcribe are steered by the language, and Haru writes its character card
   in it. The other models only check it against their languages. `silero-vad` has no languages and takes `auto` alone.
 - The results of Qwen3-ASR and of `nemotron-3.5-asr-streaming-0.6b` say which language they heard.
 
@@ -135,6 +138,7 @@ speech.cpp is under the MIT License. The weights are their authors', under these
 | `qwen3-tts-0.6b`, `qwen3-tts-1.7b`, `qwen3-asr-0.6b`, `qwen3-asr-1.7b` | the Qwen team | Apache License 2.0 |
 | `irodori-tts-mf`, `irodori-tts` | Aratako | MIT License, with the ethical restrictions of their model cards: no voice cloning without consent, no deepfakes or misinformation |
 | `irodori-tts-large` | Aratako | Gemma Terms of Use, since its text encoder derives from Google's T5Gemma 2, with the same ethical restrictions |
+| `irodori-tts-v5` | Aratako | MIT License, with the ethical restrictions of its model card |
 | the codec in the Irodori-TTS files, Semantic-DACVAE-Japanese-32dim | Aratako, from Meta's facebook/dacvae-watermarked | MIT License; Meta's model is under the Apache License 2.0 |
 | `drama-3` | Fish Audio | Fish Audio Community License 1.0: research and non-commercial use is free, commercial use is allowed below USD 500,000 of yearly revenue, and a speech or voice-cloning service for others needs a separate license. Built with Fish Audio |
 | `reazonspeech-v2` | reazon-research | Apache License 2.0 |
@@ -144,6 +148,7 @@ speech.cpp is under the MIT License. The weights are their authors', under these
 | `haas-ja-v1.0-dialogue` | DeNA, from Third Intelligence's model | Apache License 2.0 |
 | `nemotron-3.5-asr-streaming-0.6b`, `nemotron-3.5-transcribe`, `nemotron-3-diarization`, `re-use`, `re-use-laughter` | NVIDIA | OpenMDW License Agreement 1.1 |
 | `nemotron-3.5-asr-streaming-0.6b-ja-dialogue` | DeNA, from NVIDIA's model | OpenMDW License Agreement 1.1 |
+| `cohere-transcribe-2.0`, `cohere-transcribe-2.0-nano` | Cohere Labs | Apache License 2.0 |
 | `silero-vad` | the Silero Team | MIT License |
 | `haru-4b`, `haru-122b-preview` | higurashi-ai | Apache License 2.0 |
 

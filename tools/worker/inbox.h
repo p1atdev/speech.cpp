@@ -69,10 +69,11 @@ class Inbox {
 public:
     /**
      * `at_once` gives the terminal message of an info or a count_tokens, which only read the model's information and
-     * so are answered as they arrive rather than in turn behind a running request.
+     * so are answered as they arrive rather than in turn behind a running request. `continues_audio` says whether a
+     * synthesis model takes the audio a speech continues, as chunks before its synthesize.
      */
-    Inbox(Protocol & protocol, speech_task task, std::string model_name, std::function<std::string(const Job &)> at_once)
-        : protocol_(protocol), task_(task), model_name_(std::move(model_name)), at_once_(std::move(at_once)) {}
+    Inbox(Protocol & protocol, speech_task task, bool continues_audio, std::string model_name, std::function<std::string(const Job &)> at_once)
+        : protocol_(protocol), task_(task), continues_audio_(continues_audio), model_name_(std::move(model_name)), at_once_(std::move(at_once)) {}
 
     /** Reads stdin's lines until it closes, answering at once those it refuses, and queues the rest. */
     void read(std::istream & in);
@@ -117,6 +118,7 @@ private:
 
     Protocol & protocol_;
     speech_task task_;
+    bool continues_audio_;
     std::string model_name_;
     std::function<std::string(const Job &)> at_once_;
     std::mutex mutex_;

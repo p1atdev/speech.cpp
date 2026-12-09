@@ -1,7 +1,7 @@
 /*
  * The checks of speech-api-check that Irodori-TTS alone takes: the length's rules and the longest speech, the steps and
- * the progress, the options of the official runtime's request, the voice none, instructions, and voice files of several
- * references, of another loudness and of an embedding.
+ * the progress, the options of the official runtime's request, the voice none, instructions, v5's voice caption, tags
+ * and continuations, and voice files of several references, of another loudness and of an embedding.
  */
 
 #include <math.h>
@@ -36,10 +36,13 @@ static int check_irodori_tts(speech_model * model, const speech_model_info * inf
     ok &= expect(speech_synthesize(r, collect, &audio), SPEECH_ERROR_INVALID_ARGUMENT, "seconds", "seconds with a duration scale") &&
           speech_request_set_float(r, SPEECH_OPT_DURATION_SCALE, 1) == SPEECH_OK &&
           expect(speak(r, &audio, NULL, NULL), SPEECH_OK, NULL, "the same request run again with a scale of 1") && audio.n > 0;
+    double shortest = 0, longest = 0;
+    int exclusive = 0;
+    speech_model_info_option_range(info, SPEECH_OPT_SECONDS, &shortest, &longest, &exclusive);
     r = new_request(model, SENTENCE, voice, 5);
-    speech_request_set_float(r, SPEECH_OPT_SECONDS, 30);
+    speech_request_set_float(r, SPEECH_OPT_SECONDS, longest);
     speech_request_set_float(r, SPEECH_OPT_SPEED, 0.5);
-    ok &= expect(speak(r, &audio, NULL, NULL), SPEECH_ERROR_OUT_OF_RANGE, "seconds", "30 s at a speed of 0.5");
+    ok &= expect(speak(r, &audio, NULL, NULL), SPEECH_ERROR_OUT_OF_RANGE, "seconds", "the longest seconds at a speed of 0.5");
     r = new_request(model, SENTENCE, voice, 5);
     speech_request_set_float(r, SPEECH_OPT_DURATION_SCALE, 50);
     ok &= expect(speak(r, &audio, NULL, NULL), SPEECH_ERROR_OUT_OF_RANGE, "duration_scale", "a predicted length scaled by 50");
@@ -71,14 +74,19 @@ static int check_irodori_tts(speech_model * model, const speech_model_info * inf
           stop == SPEECH_STOP_CANCELLED;
     free(audio.samples);
 
-    size_t tokens = 0;
-    char text[8192] = "";
-    for (int i = 0; i < 120; i++) strcat(text, "あいうえお、");
+    size_t tokens = 0, unit = 0;
+    const char * word = "あいうえお、";
+    if (speech_model_info_text_tokens(info, word, &unit) != SPEECH_OK) return fail("speech_model_info_text_tokens");
+    const size_t copies = speech_model_info_max_text_tokens(info) / (unit > 1 ? unit - 1 : 1) + 2;
+    char * text = (char *) malloc(copies * strlen(word) + 1);
+    text[0] = '\0';
+    for (size_t i = 0; i < copies; i++) strcat(text, word);
     if (speech_model_info_text_tokens(info, text, &tokens) != SPEECH_OK) return fail("speech_model_info_text_tokens");
     printf("a text of %zu tokens, the model takes %zu\n", tokens, speech_model_info_max_text_tokens(info));
     Audio none = {NULL, 0, 0};
     ok &= tokens > speech_model_info_max_text_tokens(info) &&
           expect(speak(new_request(model, text, voice, 6), &none, NULL, NULL), SPEECH_ERROR_OUT_OF_RANGE, "text", "a text past the longest");
+    free(text);
     if (!ok) fprintf(stderr, "FAIL: Irodori-TTS's rules of a request are not followed\n");
     return ok ? 0 : 1;
 }
@@ -190,7 +198,13 @@ static int check_irodori_options(speech_model * model, const speech_model_info *
         for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
             r = new_request(model, "はい。", voice, 5);
             speech_request_set_int(r, SPEECH_OPT_STEPS, 8);
-            if (refused[i].mode) speech_request_set_string(r, SPEECH_OPT_CFG_GUIDANCE_MODE, refused[i].mode);
+            if (refused[i].mode && speech_request_set_string(r, SPEECH_OPT_CFG_GUIDANCE_MODE, refused[i].mode) != SPEECH_OK) {
+                // v5 has no joint guidance, and its table refuses the mode when it is set.
+                ok &= expect(speech_request_set_string(r, SPEECH_OPT_CFG_GUIDANCE_MODE, refused[i].mode), SPEECH_ERROR_OUT_OF_RANGE,
+                             "cfg_guidance_mode", "a guidance mode the model lacks");
+                speech_request_free(r);
+                continue;
+            }
             if (refused[i].text >= 0) speech_request_set_float(r, SPEECH_OPT_CFG_SCALE_TEXT, refused[i].text);
             if (refused[i].speaker >= 0) speech_request_set_float(r, SPEECH_OPT_CFG_SCALE_SPEAKER, refused[i].speaker);
             if (refused[i].min_t >= 0) speech_request_set_float(r, SPEECH_OPT_CFG_MIN_T, refused[i].min_t);
@@ -320,8 +334,11 @@ static int check_irodori_instructions(speech_model * model, const speech_model_i
     ok &= expect(speak(r, &blank, NULL, NULL), SPEECH_ERROR_OUT_OF_RANGE, "instructions", "instructions past the longest");
     free(long_caption);
     if (speech_model_info_takes(info, SPEECH_OPT_CFG_SCALE_INSTRUCTIONS)) {
+        // A scale other than the file's default, which a request without instructions may restate.
+        double scale = 0;
+        speech_model_info_option_default_float(info, SPEECH_OPT_CFG_SCALE_INSTRUCTIONS, &scale);
         r = new_request(model, "はい。", voice, 4);
-        speech_request_set_float(r, SPEECH_OPT_CFG_SCALE_INSTRUCTIONS, 5);
+        speech_request_set_float(r, SPEECH_OPT_CFG_SCALE_INSTRUCTIONS, scale + 1);
         ok &= expect(speak(r, &blank, NULL, NULL), SPEECH_ERROR_INVALID_ARGUMENT, "cfg_scale_instructions", "a caption scale without instructions");
     }
     Progress progress;
@@ -458,6 +475,23 @@ static int check_irodori_longest(speech_model * model, const speech_model_info *
         strcat(eight, sentences[i]);
     }
     const int rate = speech_model_info_sample_rate(info);
+    if (speech_model_info_takes(info, SPEECH_OPT_ORIGINAL_TEXT)) {
+        // v5 speaks a text past its longest request in pieces, each continuing the audio before it: the eight sentences
+        // three times, about 90 s, take three pieces or more after the first sentence.
+        char * three = (char *) malloc(3 * strlen(eight) + 1);
+        strcpy(three, eight);
+        strcat(three, eight);
+        strcat(three, eight);
+        Audio audio = {NULL, 0, 0};
+        speech_stop stop = SPEECH_STOP_CANCELLED;
+        const int ok = expect(speak(new_request(model, three, "none", 1), &audio, &stop, NULL), SPEECH_OK, NULL, "24 sentences in the voice none") &&
+                       stop == SPEECH_STOP_COMPLETE && audio.n > (size_t) 60 * rate;
+        printf("24 sentences, spoken in pieces: %.2f s\n", (double) audio.n / rate);
+        free(three);
+        free(audio.samples);
+        if (!ok) fprintf(stderr, "FAIL: a text past v5's longest request is not spoken in pieces\n");
+        return ok ? 0 : 1;
+    }
     const size_t longest = (size_t) 30 * rate;
     Audio audio = {NULL, 0, 0};
     Progress progress;
@@ -502,6 +536,7 @@ static int check_irodori_sref(speech_model * model, const speech_model_info * in
         return ok ? 0 : 1;
     }
     int ok = 1;
+    const int rate = speech_model_info_sample_rate(info);
     speech_request * r = new_request(model, "テスト。", NULL, 5);
     ok &= expect(speech_request_set_string(r, SPEECH_OPT_VOICE, "sref:bad"), SPEECH_ERROR_INVALID_ARGUMENT, "voice", "malformed sref voice");
     ok &= expect(speech_request_set_string(r, SPEECH_OPT_VOICE, "sref:1?t=-1"), SPEECH_ERROR_OUT_OF_RANGE, "voice", "negative sref temperature");
@@ -534,6 +569,50 @@ static int check_irodori_sref(speech_model * model, const speech_model_info * in
     speech_request_set_float(r, SPEECH_OPT_SECONDS, 1.0);
     ok &= expect(speak(r, &overflow, NULL, NULL), SPEECH_ERROR_OUT_OF_RANGE, "voice", "sref overflow temperature reports voice");
 
+    if (speech_model_info_takes(info, SPEECH_OPT_VOICE_CAPTION)) {
+        Audio styled = {NULL, 0, 0}, tagged = {NULL, 0, 0}, cont = {NULL, 0, 0}, err_audio = {NULL, 0, 0};
+
+        // v5 voice_caption cannot be combined with an sref voice (which provides a speaker reference).
+        r = new_request(model, "こんにちは。", "sref:12345", 7);
+        speech_request_set_int(r, SPEECH_OPT_STEPS, 4);
+        speech_request_set_float(r, SPEECH_OPT_SECONDS, 1.0);
+        speech_request_set_string(r, SPEECH_OPT_VOICE_CAPTION, "落ち着いた低い声");
+        ok &= expect(speak(r, &err_audio, NULL, NULL), SPEECH_ERROR_INVALID_ARGUMENT, "voice_caption",
+                     "v5 voice_caption refused with sref voice");
+
+        // v5 style instructions coexist with sref.
+        r = new_request(model, "こんにちは。", "sref:12345", 7);
+        speech_request_set_int(r, SPEECH_OPT_STEPS, 4);
+        speech_request_set_float(r, SPEECH_OPT_SECONDS, 1.0);
+        speech_request_set_string(r, SPEECH_OPT_INSTRUCTIONS, "明るく元気に話す");
+        ok &= expect(speak(r, &styled, NULL, NULL), SPEECH_OK, NULL, "v5 style instructions with sref") &&
+              styled.n > 0 && !same_audio(&first, &styled);
+
+        // v5 scope tags coexist with sref.
+        if (speech_model_info_takes(info, SPEECH_OPT_CFG_SCALE_TAG)) {
+            r = new_request(model, "<soft>こんにちは。</soft>", "sref:12345", 7);
+            speech_request_set_int(r, SPEECH_OPT_STEPS, 4);
+            speech_request_set_float(r, SPEECH_OPT_SECONDS, 1.0);
+            speech_request_set_float(r, SPEECH_OPT_CFG_SCALE_TAG, 5.0);
+            ok &= expect(speak(r, &tagged, NULL, NULL), SPEECH_OK, NULL, "v5 scope tags with sref") && tagged.n > 0;
+        }
+
+        // v5 continuation coexists with sref.
+        if (speech_model_info_takes(info, SPEECH_OPT_ORIGINAL_TEXT)) {
+            r = new_request(model, "今日もいい天気ですね。", "sref:12345", 7);
+            speech_request_set_int(r, SPEECH_OPT_STEPS, 4);
+            speech_request_set_float(r, SPEECH_OPT_SECONDS, 1.0);
+            speech_request_set_string(r, SPEECH_OPT_ORIGINAL_TEXT, "こんにちは。");
+            speech_request_set_audio(r, first.samples, first.n, rate);
+            ok &= expect(speak(r, &cont, NULL, NULL), SPEECH_OK, NULL, "v5 continuation with sref") && cont.n > 0;
+        }
+
+        free(styled.samples);
+        free(tagged.samples);
+        free(cont.samples);
+        free(err_audio.samples);
+    }
+
     free(first.samples);
     free(second.samples);
     free(blend.samples);
@@ -541,7 +620,86 @@ static int check_irodori_sref(speech_model * model, const speech_model_info * in
     return ok ? 0 : 1;
 }
 
+/**
+ * v5's voice caption, tags and continuations: a voice caption gives the voice none another voice and is refused beside
+ * a reference, a scale of what a request lacks is refused while the tags' scale is taken for a text without them, and a
+ * request continues the audio it is given with its text, both or neither, at any rate. A file that continues no audio
+ * refuses audio on a synthesis request.
+ */
+static int check_irodori_v5(speech_model * model, const speech_model_info * info, const char * voice) {
+    int ok = 1;
+    const int rate = speech_model_info_sample_rate(info);
+    Audio first = {NULL, 0, 0}, next = {NULL, 0, 0}, none = {NULL, 0, 0};
+    if (!speech_model_info_takes(info, SPEECH_OPT_ORIGINAL_TEXT)) {
+        speech_request * r = new_request(model, "はい。", voice, 3);
+        const float samples[4] = {0};
+        ok &= expect(speech_request_set_audio(r, samples, 4, rate), SPEECH_ERROR_UNSUPPORTED, "audio", "audio on a model that continues none");
+        speech_request_free(r);
+        if (!ok) fprintf(stderr, "FAIL: a synthesis model that continues no audio takes audio\n");
+        return ok ? 0 : 1;
+    }
+    const char * caption = "落ち着いた低い声の中年男性";
+    ok &= expect(speak(new_request(model, "はい、そうです。", "none", 3), &first, NULL, NULL), SPEECH_OK, NULL, "the voice none");
+    speech_request * r = new_request(model, "はい、そうです。", "none", 3);
+    speech_request_set_string(r, SPEECH_OPT_VOICE_CAPTION, caption);
+    ok &= expect(speak(r, &next, NULL, NULL), SPEECH_OK, NULL, "the voice none with a voice caption") && !same_audio(&first, &next);
+    r = new_request(model, "はい。", voice, 3);
+    speech_request_set_string(r, SPEECH_OPT_VOICE_CAPTION, caption);
+    ok &= expect(speak(r, &none, NULL, NULL), SPEECH_ERROR_INVALID_ARGUMENT, "voice_caption", "a voice caption with a reference");
+    r = new_request(model, "はい。", "none", 3);
+    speech_request_set_float(r, SPEECH_OPT_CFG_SCALE_VOICE_CAPTION, 4);
+    ok &= expect(speak(r, &none, NULL, NULL), SPEECH_ERROR_INVALID_ARGUMENT, "cfg_scale_voice_caption", "a voice caption's scale without one");
+    r = new_request(model, "はい。", "none", 3);
+    speech_request_set_float(r, SPEECH_OPT_CFG_SCALE_TAG, 3);
+    none.n = 0;
+    ok &= expect(speak(r, &none, NULL, NULL), SPEECH_OK, NULL, "the tags' scale on a text without tags") && none.n > 0;
+    // The captions' and the tags' ranges start at 0.7 by default, past this cfg_max_t, and guide nothing here.
+    r = new_request(model, "はい。", "none", 3);
+    speech_request_set_float(r, SPEECH_OPT_CFG_MAX_T, 0.6);
+    none.n = 0;
+    ok &= expect(speak(r, &none, NULL, NULL), SPEECH_OK, NULL, "a cfg_max_t before the ranges of conditions the request lacks") && none.n > 0;
+    r = new_request(model, "はい。", "none", 3);
+    speech_request_set_string(r, SPEECH_OPT_INSTRUCTIONS, "穏やかに");
+    speech_request_set_float(r, SPEECH_OPT_CFG_MAX_T, 0.6);
+    ok &= expect(speak(r, &none, NULL, NULL), SPEECH_ERROR_INVALID_ARGUMENT, "cfg_min_t_instructions",
+                 "a cfg_max_t before the range of instructions the request has");
+    r = new_request(model, "えっと、[laughs] <whisper>内緒の話</whisper>なんだけどね。", "none", 3);
+    speech_request_set_float(r, SPEECH_OPT_CFG_SCALE_TAG, 3);
+    none.n = 0;
+    ok &= expect(speak(r, &none, NULL, NULL), SPEECH_OK, NULL, "a text with tags and their scale") && none.n > 0;
+
+    // A continuation of the first request's audio, given at the model's rate and at 24 kHz.
+    first.n = 0;
+    ok &= expect(speak(new_request(model, "今日の東京は晴れでした。", voice, 5), &first, NULL, NULL), SPEECH_OK, NULL, "the audio to continue");
+    r = new_request(model, "明日は雨になりそうです。", voice, 5);
+    ok &= expect(speech_request_set_audio(r, first.samples, first.n, rate), SPEECH_OK, NULL, "the audio a request continues") &&
+          expect(speak(r, &none, NULL, NULL), SPEECH_ERROR_INVALID_ARGUMENT, "original_text", "audio without its text");
+    r = new_request(model, "明日は雨になりそうです。", voice, 5);
+    speech_request_set_string(r, SPEECH_OPT_ORIGINAL_TEXT, "今日の東京は晴れでした。");
+    ok &= expect(speak(r, &none, NULL, NULL), SPEECH_ERROR_INVALID_ARGUMENT, "audio", "original_text without its audio");
+    r = new_request(model, "明日は雨になりそうです。", voice, 5);
+    speech_request_set_string(r, SPEECH_OPT_ORIGINAL_TEXT, "今日の東京は晴れでした。");
+    speech_request_set_audio(r, first.samples, first.n, rate);
+    next.n = 0;
+    ok &= expect(speak(r, &next, NULL, NULL), SPEECH_OK, NULL, "a continuation") && next.n > 0;
+    float * half = (float *) malloc(first.n / 2 * sizeof(float));
+    for (size_t i = 0; i < first.n / 2; i++) half[i] = first.samples[2 * i];
+    r = new_request(model, "明日は雨になりそうです。", voice, 5);
+    speech_request_set_string(r, SPEECH_OPT_ORIGINAL_TEXT, "今日の東京は晴れでした。");
+    speech_request_set_audio(r, half, first.n / 2, rate / 2);
+    none.n = 0;
+    ok &= expect(speak(r, &none, NULL, NULL), SPEECH_OK, NULL, "a continuation of audio at half the model's rate") && none.n > 0;
+    if (ok) printf("a continuation spoke %.2f s after %.2f s of audio\n", (double) next.n / rate, (double) first.n / rate);
+    free(half);
+    free(first.samples);
+    free(next.samples);
+    free(none.samples);
+    if (!ok) fprintf(stderr, "FAIL: v5's voice caption, tags or continuations are not followed\n");
+    return ok ? 0 : 1;
+}
+
 int check_irodori(speech_model * model, const speech_model_info * info, const char * voice) {
     return check_irodori_tts(model, info, voice) || check_irodori_options(model, info, voice) || check_irodori_without_reference(model, info) ||
-           check_irodori_longest(model, info) || check_irodori_instructions(model, info, voice) || check_irodori_sref(model, info);
+           check_irodori_longest(model, info) || check_irodori_instructions(model, info, voice) || check_irodori_v5(model, info, voice) ||
+           check_irodori_sref(model, info);
 }

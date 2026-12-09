@@ -9,7 +9,9 @@ worker's audio of the same lines and seed, into a file, into a regular file thro
 content and through a pipe into cat, where the header cannot be written again in place and keeps its sizes at
 0xFFFFFFFF; that nothing but the WAVE reaches stdout and a failed run leaves no file; for Qwen3-TTS a stop at
 --max-seconds reported on stderr, and boolean and sampling flags against the worker's members; --instructions against
-the worker's member where the model takes it and its refusal where it does not; with --reference a voice file made by
+the worker's member where the model takes it and its refusal where it does not; --original-audio with --original-text
+against the worker's chunks before a synthesize where the model continues audio, and its refusal where it does not;
+with --reference a voice file made by
 `speech voice` that `speech tts` speaks with, and for a model that needs a recording's words (Drama 3), with
 --transcript, one of the recording and its transcript, one of it put together as two speakers that `speech tts` speaks
 a scene with, and the refusals of a recording without its transcript, of transcripts that are not one a recording and
@@ -275,6 +277,33 @@ if info["task"] == "synthesis":
         r = run("tts", model, "-o", path, "--voice", voice, "--instructions", "怒った口調で", *options, lines[0], code=1)
         failure(r, "unsupported", "instructions")
         print("--instructions on a model that takes none: exit 1, speech: unsupported (instructions): ...")
+    # --original-audio is the worker's chunks before a synthesize, with --original-text its text, on a model that
+    # continues audio, and a model that continues none refuses it.
+    original = os.path.join(work, "speech-cli-smoke-original.wav")
+    first = pcm[: len(pcm) // 2]
+    with open(original, "wb") as f:
+        f.write(b"RIFF" + struct.pack("<I", 36 + len(first)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16)
+                + b"data" + struct.pack("<I", len(first)) + first)
+    if any(o["name"] == "original_text" for o in info["options"]):
+        w = Worker(speech, model, options)
+        w.send({"type": "chunk", "id": "o", "seq": 0, "pcm": base64.b64encode(first).decode()})
+        w.request({"type": "synthesize", "id": "o", "text": lines[1], "voice": voice, "seed": seed, "original_text": lines[0],
+                   "sample_rate": rate})
+        continued = b"".join(base64.b64decode(m["pcm"]) for m in w.until("o") if m["type"] == "chunk")
+        w.close()
+        run("tts", model, "-o", path, "--voice", voice, "--seed", str(seed), "--original-audio", original, "--original-text", lines[0],
+            *options, lines[1])
+        with open(path, "rb") as f:
+            expect("--original-audio --original-text", f.read()[44:], continued)
+        os.remove(path)
+        failure(run("tts", model, "-o", path, "--voice", voice, "--original-audio", original, *options, lines[1], code=1), "invalid_argument",
+                "original_text")
+        print("--original-audio without --original-text: exit 1, speech: invalid_argument (original_text): ...")
+    else:
+        r = run("tts", model, "-o", path, "--voice", voice, "--original-audio", original, "--original-text", lines[0], *options, lines[1], code=1)
+        failure(r, "unsupported", "audio")
+        print("--original-audio on a model that continues no audio: exit 1, speech: unsupported (audio): ...")
+    os.remove(original)
     if info["architecture"] == "qwen3-tts":
         r = run("tts", model, "-o", path, "--voice", voice, "--max-seconds", "0.5", *options, lines[0])
         assert "stopped there" in r.stderr.decode(), r.stderr

@@ -161,7 +161,9 @@ and link `speech.lib`. Inside this CMake project, link the target `speech` (shar
   all three with `SPEECH_ERROR_UNSUPPORTED` ([models/irodori-tts.md](models/irodori-tts.md#voices),
   [models/drama3.md](models/drama3.md#voices)).
 - **Requests.** `speech_request_new()` makes a request for one model. It takes a text (`speech_request_set_text()`) or
-  audio (`speech_request_set_audio()`), and options through the setter of each option's type. `speech_synthesize()`
+  audio (`speech_request_set_audio()`), and options through the setter of each option's type. A synthesis model that
+  continues speech, `irodori-tts-v5`, takes both: the audio it continues, with that audio's text as the option
+  `original_text` ([models/irodori-tts.md](models/irodori-tts.md#continuing-speech)). `speech_synthesize()`
   passes the audio to its callback as it is made, `speech_transcribe()` recognizes the whole audio at once,
   `speech_detect()` finds where someone speaks in it, `speech_diarize()` who speaks where, and `speech_enhance()` passes
   the audio with its noise and other degradations removed to its callback as each part of it settles. A model does one
@@ -206,7 +208,7 @@ and link `speech.lib`. Inside this CMake project, link the target `speech` (shar
   any work. A refused value or request is left as it was, to be fixed and run again. A request that has started its
   work runs once.
 - Audio may be at any common rate. The library resamples a recording to recognize, to detect speech in or to diarize,
-  and a reference recording of a voice, to the model's rate (`speech_model_info_sample_rate()`); the audio it makes is
+  a reference recording of a voice and the speech a synthesis continues, to the model's rate (`speech_model_info_sample_rate()`); the audio it makes is
   at the model's rate.
 - An enhancement model has the rate 0: it enhances audio at the audio's own rate, within the range of its option `bwe`
   (8000 to 48000 Hz for `re-use`), or resampled to `bwe` where the request sets it, and passes it at that rate. Audio at
@@ -399,9 +401,9 @@ it concerns (an option's name, `text`, `audio`, `device`, `threads`, `name`, `pa
   other and for the pushes of its detections. A request is used by one thread at a time, but `speech_request_cancel()`
   may be called from any thread; a detection is used by one thread at a time. Information never changes once made and
   may be read from any thread. Separate models are independent.
-- **Versions.** `speech_version()` gives the release the library was built from (`"0.12.0"`). `SPEECH_API_VERSION_MAJOR`
+- **Versions.** `speech_version()` gives the release the library was built from (`"0.15.0"`). `SPEECH_API_VERSION_MAJOR`
   and `SPEECH_API_VERSION_MINOR`, and `speech_api_version_major()` and `speech_api_version_minor()` for a caller that
-  loads the library at run time, give the API's version, 4.4. The major rises when a declaration changes in a way an
+  loads the library at run time, give the API's version, 4.5. The major rises when a declaration changes in a way an
   existing caller notices, and the minor when a function, an option or an enum value is added; the header says the
   version that added each. A program built against M.m runs against a library of the same major version and a minor
   version of m or more. The shared library's SOVERSION is the major version (`libspeech.4.dylib`, `libspeech.so.4`).
@@ -419,8 +421,9 @@ Each model takes some of them, with ranges and defaults from its file, and `spee
 | `language` | string | `auto` | every model but Silero VAD, Nemotron 3 Diarization and RE-USE, which take `auto` alone |
 | `seed` | int | none | Qwen3-TTS, Irodori-TTS, Drama 3, Haru |
 | `speed`, `seconds`, `duration_scale`, `steps` | float, float, float, int | 1, none, 1, none | Irodori-TTS |
+| `voice_caption`, `original_text` | string | `""` | `irodori-tts-v5` |
 | `max_seconds` | float | none | Qwen3-TTS, Drama 3 (each chunk of a long text), Haru (a conversation) |
-| `timestamps` | bool | false | [ReazonSpeech](models/reazonspeech.md#options), [Parakeet](models/parakeet.md#options), [Haas](models/haas.md#options), [Nemotron 3.5 ASR Streaming](models/nemotron-asr-streaming.md#options), [Nemotron 3.5 Transcribe](models/nemotron-transcribe.md#options) |
+| `timestamps` | bool | false | [ReazonSpeech](models/reazonspeech.md#options), [Parakeet](models/parakeet.md#options), [Haas](models/haas.md#options), [Nemotron 3.5 ASR Streaming](models/nemotron-asr-streaming.md#options), [Nemotron 3.5 Transcribe](models/nemotron-transcribe.md#options), [Cohere Transcribe](models/cohere-transcribe.md#options) |
 | `prompt` | string | `""` | [Qwen3-ASR](models/qwen3-asr.md#options), [Nemotron 3.5 Transcribe](models/nemotron-transcribe.md#options) |
 | `draft` | string | `""` | [Qwen3-ASR](models/qwen3-asr.md#options) |
 | `decoding` | string | none | `reazonspeech-v2` ([ReazonSpeech](models/reazonspeech.md#options)) |
@@ -429,7 +432,8 @@ Each model takes some of them, with ranges and defaults from its file, and `spee
 | `do_sample`, `top_k`, `top_p`, `temperature`, `repetition_penalty` | bool, int, float, float, float | none | Qwen3-TTS; `top_k`, `top_p` and `temperature` also Drama 3 and Haru |
 | `code_predictor_do_sample`, `code_predictor_top_k`, `code_predictor_top_p`, `code_predictor_temperature` | bool, int, float, float | none | Qwen3-TTS |
 | `instructions` | string | `""` | `qwen3-tts-1.7b`, Irodori-TTS |
-| `cfg_scale_text`, `cfg_scale_speaker`, `cfg_guidance_mode`, `cfg_min_t`, `cfg_max_t`, `truncation_factor`, `rescale_k`, `rescale_sigma`, `speaker_uncond_mode`, `sway_coeff`, `speaker_kv_scale`, `speaker_kv_min_t`, `speaker_kv_max_layers`, `cfg_scale_instructions` | float, but `cfg_guidance_mode` and `speaker_uncond_mode` string and `speaker_kv_max_layers` int | none | `irodori-tts`, `irodori-tts-large` |
+| `cfg_scale_text`, `cfg_scale_speaker`, `cfg_guidance_mode`, `cfg_min_t`, `cfg_max_t`, `truncation_factor`, `rescale_k`, `rescale_sigma`, `speaker_uncond_mode`, `sway_coeff`, `speaker_kv_scale`, `speaker_kv_min_t`, `speaker_kv_max_layers`, `cfg_scale_instructions` | float, but `cfg_guidance_mode` and `speaker_uncond_mode` string and `speaker_kv_max_layers` int | none | `irodori-tts`, `irodori-tts-large`, `irodori-tts-v5` |
+| `cfg_scale_voice_caption`, `cfg_min_t_voice_caption`, `cfg_min_t_instructions`, `cfg_scale_tag`, `cfg_min_t_tag` | float | none | `irodori-tts-v5` |
 | `keep_tail`, `tail_window_size`, `tail_std_threshold`, `tail_mean_threshold` | bool, int, float, float | none | Irodori-TTS |
 | `threshold`, `min_speech_duration_ms`, `min_silence_duration_ms`, `speech_pad_ms`, `max_speech_duration_s` | float, int, int, int, float | none | [Silero VAD](models/silero-vad.md#options) |
 | `streaming_mode`, `spkcache_len`, `fifo_len`, `chunk_len`, `chunk_right_context`, `spkcache_update_period` | string, then int | none | [Nemotron 3 Diarization](models/nemotron-diarization.md#streaming-modes) |
@@ -440,6 +444,7 @@ Each model takes some of them, with ranges and defaults from its file, and `spee
 | `persona`, `name`, `gender`, `backchannel`, `other_name`, `relationship`, `situation` | string | none | [Haru](models/haru.md#the-character-card): the fields of its character card, written in the request's language; `gender` and `backchannel` take the model's choices |
 | `guidance_scale`, `eop_bias`, `speak_first` | float, float, bool | none | [Haru](models/haru.md#options) |
 | `chunk_size_ms` | int | none | [Nemotron 3.5 ASR Streaming](models/nemotron-asr-streaming.md#streaming) |
+| `transcript_mode` | string | none | [Cohere Transcribe](models/cohere-transcribe.md#options) |
 
 - A value at an option's neutral value is accepted by every model. Any other value of an option a model does not take is
   `unsupported`. An option whose neutral value is "none" has none.
@@ -498,7 +503,7 @@ loaded on Metal, with two of its nine voices and four of its options shown:
   converted from and the revision. `weight_type` is the type that holds most of the weights: `F32`, `F16`, `Q8_0`,
   `Q6_K`, `Q5_K`, `Q4_K` or `IQ4_NL`.
 - `architecture` is the family: `qwen3-tts`, `irodori-tts`, `drama3`, `fastconformer`, `qwen3-asr`,
-  `nemotron-transcribe`, `silero-vad`, `sortformer`, `semamba` or `haru`. `layout` is the version of the family's file
+  `nemotron-transcribe`, `cohere-transcribe`, `silero-vad`, `sortformer`, `semamba` or `haru`. `layout` is the version of the family's file
   layout. `task` is `synthesis`, `recognition`, `detection`, `diarization`, `enhancement` or `dialogue`; a detection,
   diarization or enhancement model's `languages` is empty, an enhancement model's `sample_rate` is 0, a diarization
   model's `speakers` follows `max_text_tokens`'s place, the most speakers it tells apart, and a dialogue model's

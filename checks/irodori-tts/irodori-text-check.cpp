@@ -1,9 +1,12 @@
 // Checks the text stage of Irodori-TTS against the official implementation: the normalization and the
-// tokenizer on the cases of reference/irodori-tts/text_cases.py, then the text encoder, layer by layer, on
-// the tokens of every dump that has them (dump.py's, and text_cases.py's long texts). The text encoder is given
-// the dump's tokens, so its error is its own. With a file that holds the caption's encoder, the same for captions:
-// their strip and tokens on the cases of reference/irodori-tts/caption_cases.py, and the caption condition on the
-// tokens of every dump that has one. Each takes the cases and dumps made with the model of the file alone.
+// tokenizer on the cases of text_cases.py (reference/irodori-tts/ for v4, reference/irodori-tts-v5/ for v5), then the
+// text encoder, layer by layer, on the tokens of every dump that has them (dump.py's, and text_cases.py's long texts).
+// The text encoder is given the dump's tokens, so its error is its own. With a file that holds the caption's encoder,
+// the same for captions: what is encoded of them and its tokens on the cases of v4's caption_cases.py or v5's
+// text_cases.py, and the caption condition on the tokens of every dump that has one. For v5 also the removal of the
+// tags and the text of a continuation, the original text and the text joined, on their cases, and the style condition
+// and the condition of the text without its tags on every dump that has them. Each takes the cases and dumps made with
+// the model of the file alone.
 //
 // usage: irodori-text-check <model.gguf> <reference out dir> [gpu|cpu|device name]
 
@@ -11,6 +14,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <string>
 
 #include "args.h"
@@ -38,7 +42,8 @@ std::string from_hex(const std::string & hex) {
  * The cases that fail `normalize` or the tokenizer, of all the cases in `path`: a text, what `normalize` makes of it and
  * its tokens, which a text that normalizes to nothing has none of.
  */
-int check_cases(const Tokenizer & tokenizer, const std::string & path, std::string (*normalize)(const std::string &), int & total) {
+int check_cases(const Tokenizer & tokenizer, const std::string & path, const std::function<std::string(const std::string &)> & normalize,
+                int & total) {
     std::ifstream f(std::filesystem::u8path(path));
     if (!f) throw std::runtime_error("cannot open " + path);
     std::string line;
@@ -116,18 +121,33 @@ int main(int argc, char ** argv) {
         const std::filesystem::path dir = std::filesystem::u8path(args[2]);
         const std::string repository = model.str("general.source.repo_url");
 
-        int total = 0;
-        const int failed = check_cases(tokenizer, cases_of(dir, "text-cases.tsv", repository), normalize_text, total);
-        std::printf("normalization and tokenizer: %d of %d cases match\n", total - failed, total);
-        bool ok = failed == 0;
-        const bool caption = model.boolean("irodori-tts.caption_condition");
+        const Normalizer n = normalizer_named(model.str("irodori-tts.text.normalizer"));
+        const bool caption = model.boolean("irodori-tts.caption_condition"), style = model.boolean("irodori-tts.style_condition");
+        const bool tags = model.boolean("irodori-tts.text.tags"), prefix = model.boolean("irodori-tts.prefix_condition");
+        bool ok = true;
+        const auto cases = [&](const char * file, const char * what, const std::function<std::string(const std::string &)> & normalize) {
+            int total = 0;
+            const int failed = check_cases(tokenizer, cases_of(dir, file, repository), normalize, total);
+            std::printf("%s: %d of %d cases match\n", what, total - failed, total);
+            ok = ok && failed == 0 && total > 0;
+        };
+        cases("text-cases.tsv", "normalization and tokenizer", [&](const std::string & t) { return normalize_text(t, n); });
         if (caption) {
-            int captions = 0;
-            const int caption_failed = check_cases(tokenizer, cases_of(dir, "caption-cases.tsv", repository), strip_caption, captions);
-            std::printf("caption strip and tokenizer: %d of %d cases match\n", captions - caption_failed, captions);
-            ok = ok && caption_failed == 0;
+            const std::string voice = style ? model.str("irodori-tts.caption.prefix") : "";
+            cases("caption-cases.tsv", "caption and tokenizer", [&](const std::string & c) { return caption_text(c, n, voice, "instructions"); });
         } else {
             std::printf("captions: skipped, the file lacks the caption's encoder\n");
+        }
+        if (style) {
+            const std::string p = model.str("irodori-tts.style.prefix");
+            cases("style-cases.tsv", "style caption and tokenizer", [&](const std::string & c) { return caption_text(c, n, p, "instructions"); });
+        }
+        if (tags) cases("untagged-cases.tsv", "removal of the tags and tokenizer", [](const std::string & t) { return strip_tags(t).value_or(""); });
+        if (prefix) {
+            cases("join-cases.tsv", "original text and text joined, and tokenizer", [&](const std::string & both) {
+                const size_t cut = both.find('\x1f');
+                return join_texts(both.substr(0, cut), both.substr(cut + 1), n);
+            });
         }
 
         ggml_gallocr_t allocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend));
@@ -159,19 +179,27 @@ int main(int argc, char ** argv) {
             print_diff("  text condition", ds);
             worst = std::min(worst, ds.snr_db);
         }
-        const std::vector<std::filesystem::path> captions =
-            caption ? folders_with(dir, "caption_state.npy", repository) : std::vector<std::filesystem::path>{};
-        for (const auto & d : captions) {
-            const Npy ids = read_npy((d / "caption_ids.npy").u8string());
-            const Npy state = read_npy((d / "caption_state.npy").u8string());
-            Graph g;
-            ggml_tensor * out = encoder.build(g, ids.i32, Condition::Caption);
-            g.output(out);
-            g.compute(backend, allocr);
-            const Diff ds = compare(Graph::read(out), state.f32);
-            std::printf("%s (%zu caption tokens)\n", d.filename().u8string().c_str(), ids.i32.size());
-            print_diff("  caption condition", ds);
-            worst = std::min(worst, ds.snr_db);
+        // The other conditions a backbone makes of tokens, each where the file has it, on the dumps that hold it.
+        struct Other {
+            bool present;
+            const char * name;
+            Condition condition;
+        };
+        for (const Other & o : {Other{caption, "caption", Condition::Caption}, Other{style, "style", Condition::Style},
+                                Other{tags, "untagged", Condition::Text}}) {
+            if (!o.present) continue;
+            for (const auto & d : folders_with(dir, std::string(o.name) + "_state.npy", repository)) {
+                const Npy ids = read_npy((d / (std::string(o.name) + "_ids.npy")).u8string());
+                const Npy state = read_npy((d / (std::string(o.name) + "_state.npy")).u8string());
+                Graph g;
+                ggml_tensor * out = encoder.build(g, ids.i32, o.condition);
+                g.output(out);
+                g.compute(backend, allocr);
+                const Diff ds = compare(Graph::read(out), state.f32);
+                std::printf("%s (%zu %s tokens)\n", d.filename().u8string().c_str(), ids.i32.size(), o.name);
+                print_diff(std::string("  ") + o.name + " condition", ds);
+                worst = std::min(worst, ds.snr_db);
+            }
         }
         ggml_gallocr_free(allocr);
         // Measured on an Apple M5: F32 weights give 118 dB on the CPU and 57 dB on Metal, whose matrix

@@ -5,11 +5,12 @@
 namespace irodori {
 
 /**
- * Layout 4 of an Irodori-TTS model file, which reference/irodori-tts/convert.py writes: the tokenizer, ModernBERT-ja
- * and the projectors of the text and the caption, the speaker encoder, the duration predictor with its null speaker,
- * the DiT with the caption's keys and values, the DACVAE codec, and optionally the sref speaker bottleneck decoder and
- * GMM prior, every key of irodori-tts.* and speech.* that the family reads, and the tensors the keys call for. Files
- * of layouts 1, 2 and 3 read through the upgrade.
+ * Layout 5 of an Irodori-TTS model file, which reference/irodori-tts/convert.py writes for v4 and
+ * reference/irodori-tts-v5/convert.py for v5: the tokenizer, the text backbone and the projectors of the text, the
+ * caption and the style, a caption backbone of its own where the file says so, the speaker encoder and the encoder of
+ * the preceding audio, the duration predictor with its tags, the DiT with the keys and values of each condition, the
+ * DACVAE codec, and optionally the sref speaker bottleneck decoder and GMM prior, every key of irodori-tts.* and
+ * speech.* that the family reads, and the tensors the keys call for. Files of layouts 1 to 4 read through the upgrade.
  */
 extern const Layout model_layout;
 

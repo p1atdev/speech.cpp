@@ -36,13 +36,16 @@ struct SpeechRequest {
     std::string input;
     std::string format = "wav";
     bool sse = false;
+    /** speech.cpp's "original_audio": the audio the speech continues, from a base64 WAV file; no samples when it is left out. */
+    std::vector<float> original_audio;
+    int original_sample_rate = 0;
     /** The options of the vocabulary that the body sets, by their names. */
     std::vector<RequestOption> options;
 };
 
 /**
- * Reads a create speech request: "model", "input", "response_format", "stream_format" and every option of the
- * vocabulary by its name, OpenAI's "instructions" among them. A member it does not have is refused rather than ignored,
+ * Reads a create speech request: "model", "input", "response_format", "stream_format", speech.cpp's "original_audio"
+ * and every option of the vocabulary by its name, OpenAI's "instructions" among them. A member it does not have is refused rather than ignored,
  * and a member set to null counts as left out. The model's name, which "model" may give, is the one /v1/models
  * lists. Anything it cannot read throws an ApiError; the values of the options are checked by the library's setters.
  */

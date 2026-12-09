@@ -209,7 +209,10 @@ def dump_requests(speech, model, dump, options=()):
     reference/qwen3-asr/dump.py, which keeps each request in a folder of its own, auto, forced, auto-prompt and
     forced-prompt, the forced language given by the tag of general.languages whose name qwen3-asr.language_names gives
     (read with speech info --json --meta), the prompt by its text, and the language qwen-asr parsed by its tag, or
-    none; for one of reference/nemotron-transcribe/dump.py, whose meta.json holds its prompt and text, the request whose
+    none; for one of reference/cohere-transcribe/dump.py, whose meta.json holds its language, or null for auto, and its
+    transcript mode, the request with the language where it is forced and the mode where it is not the model's default,
+    its text, and the forced language or none, since the model writes none, after the request without options and the
+    text `speech asr` gives it where the dump's request has options; for one of reference/nemotron-transcribe/dump.py, whose meta.json holds its prompt and text, the request whose
     prompt that is, auto without a prompt for the model card's verbatim instruction, with the context terms as its
     prompt for the contextual one, and speakers with the option speakers for its prompt for speaker tags, which
     nemotron-transcribe.prompt names (read with speech info --json --meta), its text, without the speaker tags and the
@@ -249,6 +252,17 @@ def dump_requests(speech, model, dump, options=()):
     if os.path.isfile(os.path.join(dump, "meta.json")):
         with open(os.path.join(dump, "meta.json"), encoding="utf-8") as f:
             clip = json.load(f)
+    if "transcript_mode" in clip:
+        r = subprocess.run([speech, "info", model, "--json"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+        takes = {o["name"]: o for o in json.loads(r.stdout)["options"]}
+        members = {"language": clip["language"]} if clip["language"] else {}
+        if clip["transcript_mode"] != takes["transcript_mode"]["default"]:
+            members["transcript_mode"] = clip["transcript_mode"]
+        asked = ("-".join(str(v) for v in members.values()) or "auto", members, text(dump), [clip["language"]] if clip["language"] else [])
+        if not members:
+            return library_texts(speech, model, dump, options, [asked])
+        # The reference has no text of the request without options of a dump that forces a language or a mode.
+        return library_texts(speech, model, dump, options, [("auto", {}, None, [])], rounded=True) + library_texts(speech, model, dump, options, [asked])
     if "heard_samples" in clip:
         r = subprocess.run([speech, "info", model, "--json", "--meta"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
         meta = json.loads(r.stdout)["meta"]

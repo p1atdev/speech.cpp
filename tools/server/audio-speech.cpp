@@ -27,6 +27,8 @@ struct SpeechJob : AudioJob {
     /** The text and the options, the seed among them, which the handler has had the library check. */
     std::string text;
     std::vector<RequestOption> options;
+    /** The audio the speech continues, if any. */
+    Preceding preceding;
     int64_t seed = -1;
     speech_stop stop = SPEECH_STOP_COMPLETE;
     size_t requests = 0;
@@ -36,7 +38,7 @@ void synthesize(const std::shared_ptr<SpeechJob> & job, Turns & turns, uint64_t 
     run_in_turn(*job, turns, ticket, name, [&] {
         const std::optional<Spoken> spoken =
             speak_text(job->served->get(), job->text, job->options, Split::Sentences, on_job_audio, on_job_progress, static_cast<AudioJob *>(job.get()),
-                       job->cancellation);
+                       job->cancellation, job->preceding.samples.empty() ? nullptr : &job->preceding);
         if (!spoken) return SPEECH_CANCELLED;
         std::lock_guard<std::mutex> lock(job->mutex);
         job->seed = spoken->seed;
@@ -89,13 +91,17 @@ void answer_speech(std::shared_ptr<Served> served, const httplib::Request & req,
         // The library checks each value as it is set, so a request it refuses is answered before it waits for its turn.
         const Request checked = new_request(served->get());
         check(speech_request_set_text(checked.get(), asked.input.c_str()));
+        if (!asked.original_audio.empty()) {
+            check(speech_request_set_audio(checked.get(), asked.original_audio.data(), asked.original_audio.size(), asked.original_sample_rate));
+        }
         apply_options(checked.get(), asked.options);
     } catch (const Failure & e) {
-        send_error(res, openai::library_error(e));
+        send_error(res, openai::library_error(e, "original_audio"));
         return;
     }
     job->text = std::move(asked.input);
     job->options = asked.options;
+    job->preceding = {std::move(asked.original_audio), asked.original_sample_rate};
     const std::string voice_label = voice.size() > 80 ? voice.substr(0, 77) + "..." : voice;
     const std::string log_name = "voice " + voice_label + ", seed " + std::to_string((long long) seed.value_or(-1));
     job->method = req.method;
@@ -113,7 +119,7 @@ void answer_speech(std::shared_ptr<Served> served, const httplib::Request & req,
         if (!wait_for(*job, lock, [&] { return !whole && job->accepted; }, [&] { return req.is_connection_closed(); })) return;
         if (job->finished && job->status == SPEECH_CANCELLED) return;
         if (job->finished && job->failure && (whole || !job->accepted)) {
-            send_error(res, openai::library_error(*job->failure));
+            send_error(res, openai::library_error(*job->failure, "original_audio"));
             return;
         }
     }
@@ -132,7 +138,7 @@ void answer_speech(std::shared_ptr<Served> served, const httplib::Request & req,
         if (!sse) return "";
         std::lock_guard<std::mutex> lock(job->mutex);
         if (job->status == SPEECH_OK) return openai::sse_done(job->seed, job->samples, speech_stop_name(job->stop));
-        if (job->failure) return openai::sse_error(openai::library_error(*job->failure));
+        if (job->failure) return openai::sse_error(openai::library_error(*job->failure, "original_audio"));
         return "";
     };
     res.set_chunked_content_provider(

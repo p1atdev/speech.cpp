@@ -127,6 +127,30 @@ bool put_by_installer(const fs::path & self) {
     return !root.empty() && self.filename() == name && version.parent_path() == root && is_version(version.filename().u8string());
 }
 
+#ifdef _WIN32
+/**
+ * This process's environment as CreateProcessW takes it, without PSModulePath. PowerShell 7 puts its own module folders
+ * first in PSModulePath, and Windows PowerShell 5.1 started with that value loads PowerShell 7's
+ * Microsoft.PowerShell.Utility, which lacks Get-FileHash and the other functions 5.1's has; without the variable, 5.1
+ * finds its own modules, as it does when PowerShell 7 starts it directly.
+ */
+std::wstring installer_environment() {
+    wchar_t * strings = GetEnvironmentStringsW();
+    if (!strings) throw io_failure("cannot read this process's environment to give the installer (Windows error " + std::to_string(GetLastError()) + ")");
+    std::wstring block;
+    for (const wchar_t * entry = strings; *entry; entry += wcslen(entry) + 1) {
+        if (_wcsnicmp(entry, L"PSModulePath=", 13) == 0) continue;
+        block.append(entry);
+        block.push_back(L'\0');
+    }
+    FreeEnvironmentStringsW(strings);
+    // The block ends with an empty entry; an environment of no entries is two NULs.
+    if (block.empty()) block.push_back(L'\0');
+    block.push_back(L'\0');
+    return block;
+}
+#endif
+
 /** Runs the installer with stdout and stderr on this process's stderr, waits for it, and returns its exit code. */
 int run_installer() {
 #ifdef _WIN32
@@ -138,6 +162,7 @@ int run_installer() {
     std::wstring line = L"\"" + program +
                         L"\" -NoProfile -ExecutionPolicy Bypass -Command \"& ([scriptblock]::Create((irm "
                         L"https://raw.githubusercontent.com/nyosegawa/speech.cpp/main/install.ps1))) -NoModifyPath\"";
+    std::wstring environment = installer_environment();
 
     SECURITY_ATTRIBUTES inherit = {sizeof inherit, nullptr, TRUE};
     HANDLE err = nullptr;
@@ -159,8 +184,8 @@ int run_installer() {
     InitializeProcThreadAttributeList(info.lpAttributeList, 1, 0, &bytes);
     UpdateProcThreadAttribute(info.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles, sizeof handles, nullptr, nullptr);
     PROCESS_INFORMATION process = {};
-    const BOOL started = CreateProcessW(program.c_str(), line.data(), nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr,
-                                        &info.StartupInfo, &process);
+    const BOOL started = CreateProcessW(program.c_str(), line.data(), nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+                                        environment.data(), nullptr, &info.StartupInfo, &process);
     const DWORD error = GetLastError();
     DeleteProcThreadAttributeList(info.lpAttributeList);
     CloseHandle(null);

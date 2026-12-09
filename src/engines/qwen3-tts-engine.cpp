@@ -92,7 +92,7 @@ class Qwen3TtsEngine : public Engine {
 public:
     Qwen3TtsEngine(const std::string & path, ggml_backend_t backend) : synth_(path, backend) {}
 
-    speech_stop speak(const std::string & text, const RequestValues & values, Run & run) override {
+    speech_stop speak(const std::string & text, const std::vector<float> &, const RequestValues & values, Run & run) override {
         SynthesisRequest r;
         r.text = text;
         r.speaker = values.string(SPEECH_OPT_VOICE);

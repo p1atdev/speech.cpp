@@ -98,7 +98,17 @@ param(
                 if ($fields.Count -eq 2 -and $fields[1].TrimStart('*') -eq $archive) { $expected = $fields[0].ToLowerInvariant() }
             }
             if (-not $expected) { Stop-Install "the release's SHA256SUMS lists no $archive" }
-            $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $work $archive)).Hash.ToLowerInvariant()
+            # .NET rather than Get-FileHash: Windows PowerShell 5.1 that another program starts from PowerShell 7 inherits
+            # PowerShell 7's PSModulePath and loads PowerShell 7's Microsoft.PowerShell.Utility, where 5.1 finds no
+            # Get-FileHash.
+            $sha256 = [Security.Cryptography.SHA256]::Create()
+            $stream = [IO.File]::OpenRead((Join-Path $work $archive))
+            try {
+                $actual = ([BitConverter]::ToString($sha256.ComputeHash($stream)) -replace '-', '').ToLowerInvariant()
+            } finally {
+                $stream.Dispose()
+                $sha256.Dispose()
+            }
             if ($actual -ne $expected) {
                 Stop-Install "the SHA-256 of $archive is $actual, not $expected as the release's SHA256SUMS says; nothing was installed"
             }

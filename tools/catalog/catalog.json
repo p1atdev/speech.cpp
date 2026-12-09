@@ -84,6 +84,23 @@
       ]
     },
     {
+      "name": "irodori-tts-v5",
+      "repository": "sakasegawa/Irodori-TTS-v5-Small-GGUF",
+      "type": "q8_0",
+      "start": [],
+      "revision": "2ee8d8a2446038ea34ef09d55f5c0ad51251af33",
+      "task": "synthesis",
+      "languages": ["ja"],
+      "voice_files": true,
+      "files": [
+        {"type": "q8_0", "file": "Irodori-TTS-1.3B-v5-Q8_0.gguf", "size": 1658369632, "sha256": "b7e32a22df96c0de6c720b8f1fefcb44e4f4f2660e8e55d1ca310e703ac6cda7"},
+        {"type": "f16", "file": "Irodori-TTS-1.3B-v5-F16.gguf", "size": 2747820800, "sha256": "b24bd6f61a26f4e85e75b03581974c50c7fb933fd5397a311ffc23f3c4eada75"},
+        {"type": "q6_k", "file": "Irodori-TTS-1.3B-v5-Q6_K.gguf", "size": 1394951520, "sha256": "5136a9b51c62b455e46510eac08bd2678dd7d859d690c94a816e461a95482a74"},
+        {"type": "q5_k", "file": "Irodori-TTS-1.3B-v5-Q5_K.gguf", "size": 1250495200, "sha256": "69bda22a917dad8bae66084643f444329b1d4d67e5c28e3069efaf2f0cf407aa"},
+        {"type": "q4_k", "file": "Irodori-TTS-1.3B-v5-Q4_K.gguf", "size": 1114537056, "sha256": "aa211fe4f6da4f21fedf19099e4b468c06401aedf633d9c382dc88933c45e0f3"}
+      ]
+    },
+    {
       "name": "drama-3",
       "repository": "sakasegawa/drama-3-GGUF",
       "type": "q4_k",
@@ -281,6 +298,40 @@
         {"type": "iq4_nl", "file": "NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-IQ4_NL.gguf", "size": 18997225856, "sha256": "9688cee08c96ee0f54c0cc1cb07856307a79097fb0088cdb8fb31de6dd26c2be"},
         {"type": "f16", "file": "NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-F16.gguf", "size": 67422535296, "sha256": "b99a4737eba6efc5d2d56eb294e90ee04b643a87f5e10bd8bbfda7b677ff3bc4"},
         {"type": "q8_0", "file": "NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-Q8_0.gguf", "size": 35840811776, "sha256": "d348a74dad222c96f1b6c7f6a117ede9d56fbc01cfa57c4b54606934e9b1deec"}
+      ]
+    },
+    {
+      "name": "cohere-transcribe-2.0",
+      "repository": "sakasegawa/cohere-transcribe-2.0-GGUF",
+      "type": "q8_0",
+      "start": [],
+      "revision": "2216e3e003943341daeebb0bdcd82cf9f749c188",
+      "task": "recognition",
+      "languages": ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"],
+      "voice_files": false,
+      "files": [
+        {"type": "q8_0", "file": "cohere-transcribe-2.1B-v2.0-Q8_0.gguf", "size": 2294619296, "sha256": "1c4cd29d85424305b0f9b0b16b730a153e36fd0dd80f1e66a0f2f120c31caf7a"},
+        {"type": "f16", "file": "cohere-transcribe-2.1B-v2.0-F16.gguf", "size": 4303601856, "sha256": "30b03b3425be979750912f9feca47a813e44e30a4838324d5ba022dbb42a8262"},
+        {"type": "q6_k", "file": "cohere-transcribe-2.1B-v2.0-Q6_K.gguf", "size": 1775632128, "sha256": "fc4a08f48ed1f4c7c27a85b79ea7c20fd20036cd4f3bae0b7e183c7ba5c80bbe"},
+        {"type": "q5_k", "file": "cohere-transcribe-2.1B-v2.0-Q5_K.gguf", "size": 1491026240, "sha256": "67b4d3e5f1bb0d3fe90db3627050397a8edf67bb7c00e507951c451a81cd6c2b"},
+        {"type": "q4_k", "file": "cohere-transcribe-2.1B-v2.0-Q4_K.gguf", "size": 1223161888, "sha256": "f211ccfaa8babe6765906848b49d4e348d40f7132cae4634ba68664f440615c2"}
+      ]
+    },
+    {
+      "name": "cohere-transcribe-2.0-nano",
+      "repository": "sakasegawa/cohere-transcribe-2.0-nano-GGUF",
+      "type": "q8_0",
+      "start": [],
+      "revision": "4155e4a616703c5ca9c62e75b3fb73c12abaaecf",
+      "task": "recognition",
+      "languages": ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"],
+      "voice_files": false,
+      "files": [
+        {"type": "q8_0", "file": "cohere-transcribe-456M-v2.0-Q8_0.gguf", "size": 493259520, "sha256": "5c697c255404e2dfc006c96500d34db677f2c750172065f5ff1ff3ce982fc672"},
+        {"type": "f16", "file": "cohere-transcribe-456M-v2.0-F16.gguf", "size": 918262752, "sha256": "8649fb005a0d5dec74215d17cf013dfc98fbd355bbe7452e6de2d5548fc22b9d"},
+        {"type": "q6_k", "file": "cohere-transcribe-456M-v2.0-Q6_K.gguf", "size": 383467008, "sha256": "c1e78a7e01e811501870e8290df9eea3ab6c7de59826e6e3bb7399cab995bd63"},
+        {"type": "q5_k", "file": "cohere-transcribe-456M-v2.0-Q5_K.gguf", "size": 323258208, "sha256": "3d302912d2d61db4de9af715f36223272f968001694c5151c7d618ad4929614f"},
+        {"type": "q4_k", "file": "cohere-transcribe-456M-v2.0-Q4_K.gguf", "size": 266591104, "sha256": "12e2d898e7df4261f96333448478e64f96d28c9d6543a2561021d9fd79349078"}
       ]
     },
     {

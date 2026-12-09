@@ -1,4 +1,4 @@
-# The option instructions carries Qwen3-TTS's instruct and Irodori-TTS's caption
+# The option instructions carries Qwen3-TTS's instruct and Irodori-TTS's caption of how to speak
 
 ## Context
 
@@ -11,7 +11,12 @@ Irodori-TTS v4.1 is trained with a caption, a sentence that describes the voice 
 official runtime takes as `caption`. The runtime always computes it, masking it when there is none, and cuts one past
 512 tokens.
 
-OpenAI's speech API names the same input `instructions`. Most requests carry none, and they should not pay for it.
+Irodori-TTS v5 splits it in two: a voice caption (`voice_caption`), which describes the voice of a request without a
+reference, and a style caption (`style_caption`), which describes the way of speaking with any voice. Each has its own
+guidance scale and the time it starts.
+
+OpenAI's speech API names the same input `instructions`, which says how to speak. Most requests carry none, and they
+should not pay for it.
 
 ## Decision
 
@@ -22,14 +27,20 @@ OpenAI's speech API names the same input `instructions`. Most requests carry non
 - **A Qwen3-TTS file takes it unless its size label is `0.6B`**, as the official code decides from `tts_model_size`,
   which outweighs the 0.6B's model card. The instruction takes positions of the talker that the text would otherwise
   have, so a text and an instruction together beyond the longest text are refused, naming `instructions`.
-- **An Irodori-TTS file that holds the caption's encoder takes it as the caption**, and an RF file the caption's guidance
-  scale as `cfg_scale_instructions`. The file's keys keep the runtime's name, `irodori-tts.caption.*`, since they are
+- **An Irodori-TTS v4 file that holds the caption's encoder takes it as the caption**, and an RF file the caption's
+  guidance scale as `cfg_scale_instructions`.
+- **An Irodori-TTS v5 file takes it as the style caption**, with `cfg_scale_instructions` and `cfg_min_t_instructions`,
+  and the voice caption as an option of its own, `voice_caption`, with `cfg_scale_voice_caption` and
+  `cfg_min_t_voice_caption`. A voice caption describes the voice of `voice none` alone, so a request with a reference
+  that gives one is refused, naming `voice_caption`. The file's keys keep the runtime's name, `irodori-tts.caption.*`, since they are
   facts of the model. A request without a caption computes nothing of it, so that its graph is the one a file without
   the caption builds. A caption past the file's longest is refused as `out_of_range`, naming `instructions`.
 
 The alternatives were turned down:
 
-- The official names, `instruct` and `caption`. OpenAI's clients send `instructions`, an OpenAI client would send
+- v5's voice caption as `instructions`. OpenAI's `instructions` says how to speak, which is the style caption, and a
+  voice caption with a reference's voice has no effect.
+- The official names, `instruct`, `caption` and `style_caption`. OpenAI's clients send `instructions`, an OpenAI client would send
   `caption` in `extra_body` and have its own `instructions` refused, and one input would have a name per family.
 - A key of a new layout that says whether a Qwen3-TTS model takes an instruction. Every published file would be
   converted and uploaded again for a fact the size label already holds, and the file would hold it twice.

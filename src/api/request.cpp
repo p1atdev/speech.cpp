@@ -225,7 +225,22 @@ RequestValues take(speech_request * request, speech_task task) {
     if (task != SPEECH_TASK_SYNTHESIS && request->audio.empty()) {
         throw ApiError(SPEECH_ERROR_INVALID_ARGUMENT, "the request has no audio; set it with speech_request_set_audio()", "audio");
     }
-    return run_values(*request);
+    RequestValues values = run_values(*request);
+    if (task == SPEECH_TASK_SYNTHESIS && values.has(SPEECH_OPT_ORIGINAL_TEXT)) {
+        // A continuation takes its audio and the text of it together.
+        const bool text = !values.string(SPEECH_OPT_ORIGINAL_TEXT).empty(), audio = !request->audio.empty();
+        if (text && !audio) {
+            throw ApiError(SPEECH_ERROR_INVALID_ARGUMENT,
+                           "original_text is the text of the audio the speech continues; set that audio with speech_request_set_audio(), or leave "
+                           "original_text out",
+                           "audio");
+        }
+        if (audio && !text) {
+            throw ApiError(SPEECH_ERROR_INVALID_ARGUMENT, "the speech continues the request's audio; give its text as original_text",
+                           "original_text");
+        }
+    }
+    return values;
 }
 
 /**
@@ -326,8 +341,8 @@ speech_status speech_request_set_audio(speech_request * request, const float * s
     return guarded([&] {
         require(request, "request");
         const FileInfo & file = *request->model->file;
-        if (file.family->task == SPEECH_TASK_SYNTHESIS) {
-            throw ApiError(SPEECH_ERROR_UNSUPPORTED, file.identity.name + " speaks text and takes no audio; give it a text", "audio");
+        if (file.family->task == SPEECH_TASK_SYNTHESIS && !file.spec(SPEECH_OPT_ORIGINAL_TEXT)) {
+            throw ApiError(SPEECH_ERROR_UNSUPPORTED, file.identity.name + " speaks text and continues no audio; give it a text alone", "audio");
         }
         if (n_samples == 0) throw ApiError(SPEECH_ERROR_INVALID_ARGUMENT, "the audio has no samples; give at least one", "audio");
         require(samples, "samples", "audio");
@@ -387,7 +402,10 @@ speech_status speech_synthesize(speech_request * request, speech_audio_callback 
         RequestRun run(*request, on_audio, user_data);
         std::lock_guard<std::mutex> lock(request->model->busy);
         spend(*request, run, [&] {
-            if (!run.stopped()) result->stop = request->model->engine->speak(*request->text, values, run);
+            if (run.stopped()) return;
+            const std::vector<float> preceding =
+                request->audio.empty() ? std::vector<float>() : Resampler(request->sample_rate, request->model->file->sample_rate)(request->audio);
+            result->stop = request->model->engine->speak(*request->text, preceding, values, run);
         });
         if (run.stopped()) result->stop = SPEECH_STOP_CANCELLED;
         result->samples = run.samples();

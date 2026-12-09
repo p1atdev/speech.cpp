@@ -104,16 +104,19 @@ A speech request is a JSON object:
 | `response_format` | `wav` (the default) or `pcm`. `mp3` (OpenAI's default), `opus`, `aac` and `flac` are refused |
 | `stream_format` | `audio` (the default) or `sse`, which needs `pcm` |
 | `speed`, `instructions` | OpenAI's members, as the options of the same names |
+| `original_audio` | a WAV file as base64: the speech that this speech continues, whose text `original_text` gives, for a model that takes `original_text` (`irodori-tts-v5`) |
 | any other option | every option of the vocabulary by its name ([c-api.md](c-api.md#options)), such as `language`, `seed`, `steps` or `temperature`, which the model checks |
 
 - A member speech.cpp does not take is refused rather than ignored, and so is `instructions` for a model that takes
   none, such as `qwen3-tts-0.6b`.
 - A request without `seed` gets one drawn, which `X-Speech-Seed` returns. The same request with that seed gives the same
   audio on the same device.
-- Irodori-TTS speaks at most 30 s in one request, so an `input` of several sentences is spoken one sentence at a time, as
+- Irodori-TTS v4 speaks at most 30 s in one request, so an `input` of several sentences is spoken one sentence at a time, as
   `speech tts` does ([cli.md](cli.md#speech-tts)), with the same voice, options and seed and a pause of 0.9 s between
   them. A `pcm` stream sends the first sentence's audio as soon as it is made. A run of text too long for one request,
   with no comma or space to cut it at, is refused (400, `param` `input`).
+- `irodori-tts-v5` speaks `input` whole: its first sentence alone, so that a `pcm` stream starts after it, and the rest as
+  speech that continues it.
 - Qwen3-TTS speaks `input` whole, up to 24565 tokens.
 
 | Response | What it sends |
@@ -171,6 +174,7 @@ A transcription request is a `multipart/form-data` form, as OpenAI's API takes i
 | `response_format` | `json` (the default), which answers `{"text":"..."}`; `text`, the text alone as `text/plain`; `verbose_json` (below); or `diarized_json` ([below](#speakers)). `srt` and `vtt` are refused |
 | `timestamp_granularities[]` | `segment`, `word` or both, with `verbose_json`; a model that gives no times refuses it |
 | `decoding` | speech.cpp's own: `beam` (the default) or `greedy`, for a model that takes it (`reazonspeech-v2`) |
+| `transcript_mode` | speech.cpp's own: `verbatim` (the default) or `clean`, without fillers and repetitions, for a model that takes it (Cohere Transcribe) |
 | `chunking_strategy` | `auto`, or OpenAI's `server_vad` object: recognize each region where the detection model finds that someone speaks ([below](#by-regions)) |
 | `noise_reduction` | speech.cpp's own, named after the Realtime session's member: `near_field` or `far_field`, both of which enhance the file whole with the enhancement model before `chunking_strategy` and the recognition. Left out, the file is recognized as it is. A server without an enhancement model refuses it (400, `param` `noise_reduction`) |
 

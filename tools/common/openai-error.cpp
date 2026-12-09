@@ -4,9 +4,9 @@
 
 namespace openai {
 
-ApiError library_error(const Failure & failure) {
+ApiError library_error(const Failure & failure, const char * audio) {
     const std::string & option = failure.option();
-    const std::string param = option == "text" ? "input" : option == "audio" ? "file" : option;
+    const std::string param = option == "text" ? "input" : option == "audio" ? audio : option;
     const std::string & code = failure.code();
     if (code == speech_status_name(SPEECH_ERROR_INVALID_ARGUMENT)) return {400, failure.what(), param, "invalid_value"};
     if (code == speech_status_name(SPEECH_ERROR_UNSUPPORTED)) return {400, failure.what(), param, "unsupported_parameter"};

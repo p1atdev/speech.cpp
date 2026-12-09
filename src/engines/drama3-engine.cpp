@@ -10,6 +10,7 @@
 #include "drama3/synthesizer.h"
 #include "drama3/voice-file.h"
 #include "engine.h"
+#include "python-round.h"
 #include "expert-placement.h"
 #include "error.h"
 #include "json.h"
@@ -22,18 +23,6 @@ constexpr const char * kNoReference = "none";
 
 /** The frames of each chunk a warm-up draws at most, enough to run every graph of a frame and a window of the codec. */
 constexpr int64_t kWarmUpFrames = 4;
-
-/**
- * The shortest decimal that reads back as `v` in float32, so that a default the model file holds in float32 shows as
- * the model card writes it (0.9, not 0.8999999761581421); the request rounds it back to `v`.
- */
-double shortest(float v) {
-    char text[32];
-    for (int digits = 1;; digits++) {
-        std::snprintf(text, sizeof text, "%.*g", digits, (double) v);
-        if ((float) std::strtod(text, nullptr) == v) return std::strtod(text, nullptr);
-    }
-}
 
 /** The seconds of `frames` frames of the model file `m`. */
 double seconds_of(const ModelFile & m, int64_t frames) {
@@ -51,7 +40,7 @@ public:
 
     bool computes_on_cpu() const override { return placement_.cpu() != nullptr; }
 
-    speech_stop speak(const std::string & text, const RequestValues & values, Run & run) override {
+    speech_stop speak(const std::string & text, const std::vector<float> &, const RequestValues & values, Run & run) override {
         placement_.allow(values.boolean(SPEECH_OPT_EXPERTS_ON_CPU));
         drama3::Request r;
         r.text = text;
@@ -147,8 +136,8 @@ FamilyInfo describe_drama3(const std::shared_ptr<const ModelFile> & file) {
         {SPEECH_OPT_MAX_SECONDS, false, true, seconds_of(m, m.size("drama3.generation.default_frames")), 0,
          seconds_of(m, m.size("drama3.generation.max_frames")), true},
         {SPEECH_OPT_TOP_K, false, true, (int64_t) card.top_k, 1, (double) m.size("drama3.audio_decoder.vocab_size") + 1},
-        {SPEECH_OPT_TOP_P, false, true, shortest(card.top_p), 0, 1, true},
-        {SPEECH_OPT_TEMPERATURE, false, true, shortest(card.temperature), 0, INFINITY, true},
+        {SPEECH_OPT_TOP_P, false, true, shortest_decimal(card.top_p), 0, 1, true},
+        {SPEECH_OPT_TEMPERATURE, false, true, shortest_decimal(card.temperature), 0, INFINITY, true},
         {SPEECH_OPT_EXPERTS_ON_CPU, false, true, true},
     };
     const auto counter = std::make_shared<Lazy<TokenCounter>>(file);

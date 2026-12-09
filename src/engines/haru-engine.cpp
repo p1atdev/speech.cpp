@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "engine.h"
+#include "python-round.h"
 #include "error.h"
 #include "expert-placement.h"
 #include "haru/dialogue.h"
@@ -25,18 +26,6 @@ const std::pair<speech_option, const char *> kCardFields[] = {
     {SPEECH_OPT_OTHER_NAME, "other_name"},   {SPEECH_OPT_RELATIONSHIP, "relationship"},
     {SPEECH_OPT_SITUATION, "situation"},
 };
-
-/**
- * The shortest decimal that reads back as `v` in float32, so that a default the model file holds in float32 shows as
- * the official code writes it (0.7, not 0.699999988079071); the request rounds it back to `v`.
- */
-double shortest(float v) {
-    char text[32];
-    for (int digits = 1;; digits++) {
-        std::snprintf(text, sizeof text, "%.*g", digits, (double) v);
-        if ((float) std::strtod(text, nullptr) == v) return std::strtod(text, nullptr);
-    }
-}
 
 /** The seconds of `frames` frames of the model. */
 double seconds_of(const ModelFile & m, int64_t frames) {
@@ -205,8 +194,8 @@ FamilyInfo describe_haru(const std::shared_ptr<const ModelFile> & file) {
         {SPEECH_OPT_SEED, false, true, std::nullopt, 0, (double) kMaxSeed},
         {SPEECH_OPT_MAX_SECONDS, false, true, longest, 0, longest, true},
         {SPEECH_OPT_TOP_K, false, true, (int64_t) d.sampling.top_k, 0, (double) m.size("haru.text.vocab_size")},
-        {SPEECH_OPT_TOP_P, false, true, shortest(d.sampling.top_p), 0, 1, true},
-        {SPEECH_OPT_TEMPERATURE, false, true, shortest(d.sampling.temperature), 0, INFINITY},
+        {SPEECH_OPT_TOP_P, false, true, shortest_decimal(d.sampling.top_p), 0, 1, true},
+        {SPEECH_OPT_TEMPERATURE, false, true, shortest_decimal(d.sampling.temperature), 0, INFINITY},
     };
     if (has_experts(m)) info.options.push_back({SPEECH_OPT_EXPERTS_ON_CPU, false, true, true});
     for (const auto & [option, field] : kCardFields) {
@@ -215,10 +204,10 @@ FamilyInfo describe_haru(const std::shared_ptr<const ModelFile> & file) {
         if (m.has(values)) spec.choices = m.str_array(values);
         info.options.push_back(spec);
     }
-    info.options.push_back({SPEECH_OPT_GUIDANCE_SCALE, false, true, shortest(d.guidance), (double) m.f32("haru.head.guidance_min"),
+    info.options.push_back({SPEECH_OPT_GUIDANCE_SCALE, false, true, shortest_decimal(d.guidance), (double) m.f32("haru.head.guidance_min"),
                             (double) m.f32("haru.head.guidance_max")});
     // A bias of 10,000 forces or forbids the start of speech at every frame, and keeps the logit within a float.
-    info.options.push_back({SPEECH_OPT_EOP_BIAS, false, true, shortest(d.eop_bias), -1e4, 1e4});
+    info.options.push_back({SPEECH_OPT_EOP_BIAS, false, true, shortest_decimal(d.eop_bias), -1e4, 1e4});
     info.options.push_back({SPEECH_OPT_SPEAK_FIRST, false, true, false});
     return info;
 }

@@ -7,11 +7,11 @@
 namespace irodori {
 
 /*
- * The latent attends to itself, then to the text, the speaker and the caption, in one softmax over the concatenated
- * keys. Each head's query and key get their own RMSNorm; RoPE (neighbouring pairs, as the official complex
- * multiplication) turns only the first half of the heads of the latent's own queries and keys, since the
- * official model splits the head axis rather than the channels. The conditions' keys and values carry no
- * position.
+ * The latent attends to itself, then to the text, the speaker, the caption, the style and the preceding audio, in one
+ * softmax over the concatenated keys. Each head's query and key get their own RMSNorm; RoPE (neighbouring pairs, as the
+ * official complex multiplication) turns only the first half of the heads, since the official model splits the head
+ * axis rather than the channels: of the latent's own queries and keys, at the target's frames, and of the preceding
+ * audio's keys, at each patch's first frame. The other conditions' keys and values carry no position.
  */
 
 Dit::Dit(const ModelFile & m, ggml_backend_t backend, std::optional<Attention> attention) : m_(m) {
@@ -45,11 +45,15 @@ ggml_tensor * Dit::build(Graph & g, const std::vector<float> & x_in, int frames,
     ggml_context * ctx = g.ctx();
     const Layers l{ctx, m_, eps_, attention_};
     const int head_dim = dim_ / heads_, half = heads_ / 2;
-    const int64_t s = frames, n_kv = frames + c.text_tokens + c.speaker_tokens + c.caption_tokens, branches = (int64_t) branch_list.size();
-    bool noise = false, masked = false;
+    const int64_t s = frames, branches = (int64_t) branch_list.size();
+    // The keys after the latent's own, in this order.
+    const int64_t text_from = s, untagged_from = text_from + c.text_tokens, speaker_from = untagged_from + c.untagged_tokens;
+    const int64_t caption_from = speaker_from + c.speaker_tokens, style_from = caption_from + c.caption_tokens;
+    const int64_t prefix_from = style_from + c.style_tokens, n_kv = prefix_from + c.prefix_tokens;
+    bool noise = false, masked = c.untagged_tokens > 0;
     for (const Branch & b : branch_list) {
         noise = noise || b.speaker == Branch::Speaker::Noise;
-        masked = masked || !b.text || b.speaker == Branch::Speaker::Left || !b.caption;
+        masked = masked || !b.text || b.speaker == Branch::Speaker::Left || !b.caption || !b.style;
     }
 
     auto mlp3 = [&](const std::string & prefix, ggml_tensor * x) {
@@ -67,15 +71,22 @@ ggml_tensor * Dit::build(Graph & g, const std::vector<float> & x_in, int frames,
     for (int b = 0; b < branches; b++) x_rep.insert(x_rep.end(), x_in.begin(), x_in.end());
     ggml_tensor * x = l.linear(g.input(x_rep, latent_dim_, s, branches), "dit.in_proj");
 
-    ggml_tensor * text = g.input(c.text, c.text.size() / c.text_tokens, c.text_tokens);
-    const bool has_speaker = c.speaker_tokens > 0;
-    ggml_tensor * speaker = has_speaker ? g.input(c.speaker, c.speaker.size() / c.speaker_tokens, c.speaker_tokens) : nullptr;
-    ggml_tensor * speaker_noise = noise ? g.input(c.speaker_noise, c.speaker.size() / c.speaker_tokens, c.speaker_tokens) : nullptr;
-    ggml_tensor * caption = c.caption_tokens > 0 ? g.input(c.caption, c.caption.size() / c.caption_tokens, c.caption_tokens) : nullptr;
-    std::vector<int32_t> positions(s);
-    for (int64_t i = 0; i < s; i++) positions[i] = (int32_t) i;
-    ggml_tensor * pos = g.input(positions, s);
-    // A branch leaves a condition out by masking its keys; noise in the speaker's place is attended to whole.
+    auto section = [&](const std::vector<float> & values, int tokens) {
+        return tokens > 0 ? g.input(values, values.size() / tokens, tokens) : nullptr;
+    };
+    ggml_tensor * text = section(c.text, c.text_tokens), * untagged = section(c.untagged, c.untagged_tokens);
+    ggml_tensor * speaker = section(c.speaker, c.speaker_tokens), * caption = section(c.caption, c.caption_tokens);
+    ggml_tensor * speaker_noise = noise ? section(c.speaker_noise, c.speaker_tokens) : nullptr;
+    ggml_tensor * style = section(c.style, c.style_tokens), * prefix = section(c.prefix, c.prefix_tokens);
+    auto positions = [&](int64_t n, int first, int step) {
+        std::vector<int32_t> p(n);
+        for (int64_t i = 0; i < n; i++) p[i] = (int32_t) (first + i * step);
+        return g.input(p, n);
+    };
+    ggml_tensor * pos = positions(s, c.target_start, 1);
+    ggml_tensor * prefix_pos = prefix ? positions(c.prefix_tokens, 0, c.prefix_patch) : nullptr;
+    // A branch leaves a condition out by masking its keys; noise in the speaker's place is attended to whole. The text
+    // and the text without its tags are both in the keys where the request has tags, and each branch masks one of them.
     ggml_tensor * mask = nullptr;
     if (masked) {
         std::vector<float> m((size_t) n_kv * s * branches, 0.0f);
@@ -84,10 +95,12 @@ ggml_tensor * Dit::build(Graph & g, const std::vector<float> & x_in, int frames,
                 for (int64_t q = 0; q < s; q++)
                     for (int64_t k = from; k < to; k++) m[((size_t) b * s + q) * n_kv + k] = -INFINITY;
             };
-            const int64_t speaker_from = s + c.text_tokens, caption_from = speaker_from + c.speaker_tokens;
-            if (!branch_list[b].text) leave_out(s, speaker_from);
-            if (branch_list[b].speaker == Branch::Speaker::Left) leave_out(speaker_from, caption_from);
-            if (!branch_list[b].caption) leave_out(caption_from, n_kv);
+            const Branch & br = branch_list[b];
+            if (!br.text || !br.tags) leave_out(text_from, untagged_from);
+            if (!br.text || br.tags) leave_out(untagged_from, speaker_from);
+            if (br.speaker == Branch::Speaker::Left) leave_out(speaker_from, caption_from);
+            if (!br.caption) leave_out(caption_from, style_from);
+            if (!br.style) leave_out(style_from, prefix_from);
         }
         mask = g.half_input(m, n_kv, s, 1, branches);
     }
@@ -104,11 +117,11 @@ ggml_tensor * Dit::build(Graph & g, const std::vector<float> & x_in, int frames,
         *gate = ggml_tanh(ctx, part("gate", 2));
         return l.modulate(ggml_rms_norm(ctx, x, eps_), shift, scale);
     };
-    auto rope_half = [&](ggml_tensor * t4) {
-        ggml_tensor * turned = ggml_cont(ctx, ggml_view_4d(ctx, t4, head_dim, half, s, branches, t4->nb[1], t4->nb[2], t4->nb[3], 0));
-        ggml_tensor * kept = ggml_view_4d(ctx, t4, head_dim, heads_ - half, s, branches, t4->nb[1], t4->nb[2], t4->nb[3],
-                                          (size_t) half * t4->nb[1]);
-        turned = ggml_rope_ext(ctx, turned, pos, nullptr, head_dim, GGML_ROPE_TYPE_NORMAL, 0, theta_, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+    auto rope_half = [&](ggml_tensor * t4, ggml_tensor * at) {
+        const int64_t n = t4->ne[2], batch = t4->ne[3];
+        ggml_tensor * turned = ggml_cont(ctx, ggml_view_4d(ctx, t4, head_dim, half, n, batch, t4->nb[1], t4->nb[2], t4->nb[3], 0));
+        ggml_tensor * kept = ggml_view_4d(ctx, t4, head_dim, heads_ - half, n, batch, t4->nb[1], t4->nb[2], t4->nb[3], (size_t) half * t4->nb[1]);
+        turned = ggml_rope_ext(ctx, turned, at, nullptr, head_dim, GGML_ROPE_TYPE_NORMAL, 0, theta_, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
         return ggml_concat(ctx, turned, ggml_cont(ctx, kept), 1);
     };
 
@@ -120,15 +133,23 @@ ggml_tensor * Dit::build(Graph & g, const std::vector<float> & x_in, int frames,
             return ggml_reshape_4d(ctx, mul_mat(ctx, m_.tensor(b + w), in), head_dim, heads_, n, batch);
         };
         auto norm = [&](ggml_tensor * t4, const char * w) { return ggml_mul(ctx, ggml_rms_norm(ctx, t4, eps_), m_.tensor(b + w)); };
-        ggml_tensor * q = rope_half(norm(heads("attn_q", h, s, branches), "q_norm"));
-        ggml_tensor * k_self = rope_half(norm(heads("attn_k", h, s, branches), "k_norm"));
-        ggml_tensor * v_self = heads("attn_v", h, s, branches);
+        ggml_tensor * q = rope_half(norm(heads("attn_q", h, s, branches), "q_norm"), pos);
+        ggml_tensor * k = rope_half(norm(heads("attn_k", h, s, branches), "k_norm"), pos);
+        ggml_tensor * v = heads("attn_v", h, s, branches);
         auto repeat = [&](ggml_tensor * t4) {
             return branches == 1 ? t4 : ggml_repeat(ctx, t4, ggml_new_tensor_4d(ctx, GGML_TYPE_F32, t4->ne[0], t4->ne[1], t4->ne[2], branches));
         };
-        ggml_tensor * k = ggml_concat(ctx, k_self, repeat(norm(heads("attn_k_text", text, c.text_tokens, 1), "k_norm")), 2);
-        ggml_tensor * v = ggml_concat(ctx, v_self, repeat(heads("attn_v_text", text, c.text_tokens, 1)), 2);
-        if (has_speaker) {
+        // A condition's keys, normed and, for the preceding audio, turned to their frames, and its values, which every
+        // branch shares.
+        auto attend = [&](ggml_tensor * in, int64_t n, const std::string & name, ggml_tensor * at = nullptr) {
+            ggml_tensor * ck = norm(heads("attn_k_" + name, in, n, 1), "k_norm");
+            if (at) ck = rope_half(ck, at);
+            k = ggml_concat(ctx, k, repeat(ck), 2);
+            v = ggml_concat(ctx, v, repeat(heads("attn_v_" + name, in, n, 1)), 2);
+        };
+        attend(text, c.text_tokens, "text");
+        if (untagged) attend(untagged, c.untagged_tokens, "text");
+        if (speaker) {
             // Each branch attends to the speaker's keys and values or to those of the noise in its place, scaled where
             // the request's scale reaches it; a batch whose branches all attend to the same ones repeats them.
             const bool scaling = i < scale.layers && scale.factor != 1;
@@ -154,10 +175,9 @@ ggml_tensor * Dit::build(Graph & g, const std::vector<float> & x_in, int frames,
                                        noise ? heads("attn_v_speaker", speaker_noise, c.speaker_tokens, 1) : nullptr),
                             2);
         }
-        if (caption) {
-            k = ggml_concat(ctx, k, repeat(norm(heads("attn_k_caption", caption, c.caption_tokens, 1), "k_norm")), 2);
-            v = ggml_concat(ctx, v, repeat(heads("attn_v_caption", caption, c.caption_tokens, 1)), 2);
-        }
+        if (caption) attend(caption, c.caption_tokens, "caption");
+        if (style) attend(style, c.style_tokens, "style");
+        if (prefix) attend(prefix, c.prefix_tokens, "prefix", prefix_pos);
         ggml_tensor * y = l.attention(q, k, v, mask);
         y = ggml_mul(ctx, y, ggml_sigmoid(ctx, mul_mat(ctx, m_.tensor(b + "attn_gate"), h)));
         x = ggml_add(ctx, x, ggml_mul(ctx, mul_mat(ctx, m_.tensor(b + "attn_o"), y), gate));

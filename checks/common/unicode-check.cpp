@@ -1,5 +1,6 @@
 // Compares the library's NFC and NFKC with the references' on the cases of reference/unicode/normalization_cases.py:
-// those of Unicode 9.0 with the tokenizers library's, and those of Unicode 13.0 with Python 3.10's unicodedata.
+// those of Unicode 9.0 with the tokenizers library's, those of Unicode 13.0 with Python 3.10's unicodedata, and those of
+// Unicode 15.0 with Python 3.12's, and its casefold with Python 3.12's str.casefold().
 //
 // usage: unicode-check <normalization-cases.tsv>
 
@@ -35,6 +36,8 @@ struct Form {
     int failed = 0;
 };
 
+std::vector<uint32_t> casefold(const std::vector<uint32_t> & text, UnicodeVersion) { return python_casefold(text); }
+
 }  // namespace
 
 int main(int argc, char ** argv) {
@@ -51,7 +54,10 @@ int main(int argc, char ** argv) {
     Form forms[] = {{"NFC, Unicode 9.0 (tokenizers)", nfc, UnicodeVersion::V9},
                     {"NFKC, Unicode 9.0 (tokenizers)", nfkc, UnicodeVersion::V9},
                     {"NFC, Unicode 13.0 (Python 3.10)", nfc, UnicodeVersion::V13},
-                    {"NFKC, Unicode 13.0 (Python 3.10)", nfkc, UnicodeVersion::V13}};
+                    {"NFKC, Unicode 13.0 (Python 3.10)", nfkc, UnicodeVersion::V13},
+                    {"NFC, Unicode 15.0 (Python 3.12)", nfc, UnicodeVersion::V15},
+                    {"NFKC, Unicode 15.0 (Python 3.12)", nfkc, UnicodeVersion::V15},
+                    {"casefold, Unicode 15.0 (Python 3.12)", casefold, UnicodeVersion::V15}};
     int texts = 0, shown = 0;
     std::string line;
     while (std::getline(cases, line)) {

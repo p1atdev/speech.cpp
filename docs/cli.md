@@ -90,9 +90,9 @@ speech info irodori-tts-mf
   lines come without color or spinner.
 - Speed is given as RTFx: the seconds of audio over the seconds they took, so larger is faster.
 - On Windows the command line is read as UTF-8, and stdin and stdout are binary.
-- `speech --version` prints the release and the C API's version: `speech.cpp 0.12.0, C API 4.4`.
+- `speech --version` prints the release and the C API's version: `speech.cpp 0.15.0, C API 4.6`.
 - On a terminal, a subcommand says on stderr when a later release is out, once it ends (`speech serve` as it starts):
-  `speech: speech.cpp 0.12.1 is out (this is 0.12.0); run speech update to install it`. It asks github.com at most once a
+  `speech: speech.cpp 0.15.1 is out (this is 0.15.0); run speech update to install it`. It asks github.com at most once a
   day, and only when stderr is a terminal, so scripts and programs that start `speech` never make the request. The
   worker never asks. `SPEECH_NO_UPDATE_CHECK=1` turns it off.
 
@@ -108,6 +108,7 @@ speech info irodori-tts-mf
 ```
 speech tts MODEL -o FILE|- [options] [TEXT]
   --add-voice NAME=FILE    add a voice from a voice file or a WAVE file before speaking; repeatable
+  --original-audio FILE    a WAVE file of the speech each text continues, whose text --original-text gives
   --device NAME --threads N
   -v                       also report the model, and each request's seed and stop reason
   --voice NAME --language TAG --seed N ... every request option
@@ -117,9 +118,12 @@ speech tts MODEL -o FILE|- [options] [TEXT]
   the model's rate. `-o -` writes it to stdout.
 - `--voice` is required. Qwen3-TTS has named speakers; Irodori-TTS and Drama 3 take voices added with `--add-voice`
   ([models.md](models.md#voices)).
-- Irodori-TTS speaks at most 30 s in one request, so a text of several sentences is spoken one sentence at a time, with
-  a pause of 0.9 s between them. A sentence too long for one request is cut at its commas, or at its spaces; a run of
-  text with neither that is still too long fails. Qwen3-TTS speaks a text whole, up to 24565 tokens.
+- Irodori-TTS v4 speaks at most 30 s in one request, so a text of several sentences is spoken one sentence at a time,
+  with a pause of 0.9 s between them. A sentence too long for one request is cut at its commas, or at its spaces; a run
+  of text with neither that is still too long fails. `irodori-tts-v5` speaks a text whole, its first sentence alone and
+  the rest continuing it. Qwen3-TTS speaks a text whole, up to 24565 tokens.
+- `--original-audio` and `--original-text` give the speech a text continues and its words, for a model that takes
+  `original_text` (`irodori-tts-v5`), so that the text keeps that speech's voice and way of speaking.
 - `--seed` applies to every text and every sentence. Without it, each text draws its own seed, which `-v` reports. The
   same seed gives the same audio on the same device.
 - A request that stops at `--max-seconds`, or at the longest speech the model makes (655 s for Qwen3-TTS), is reported
@@ -516,8 +520,8 @@ exits with the installer's status. `--check` only says whether a later release i
 
 ```
 $ speech update
-speech.cpp 0.12.1 is out (this is 0.12.0); running the installer
-Downloading https://github.com/nyosegawa/speech.cpp/releases/download/v0.12.1/speech-0.12.1-macos-arm64-metal.zip
+speech.cpp 0.15.1 is out (this is 0.15.0); running the installer
+Downloading https://github.com/nyosegawa/speech.cpp/releases/download/v0.15.1/speech-0.15.1-macos-arm64-metal.zip
 ...
 ```
 

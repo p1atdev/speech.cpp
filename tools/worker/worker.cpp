@@ -108,8 +108,10 @@ void synthesize(Inbox & inbox, Protocol & protocol, speech_model * model, const 
     Running running{protocol, job.id, Clock::now()};
     std::string terminal;
     try {
-        const std::optional<Spoken> spoken =
-            speak_text(model, job.text, job.options, Split::Refused, on_audio, on_progress, &running, cancellation);
+        // The audio of the request's chunks, where it sent some, is the speech it continues.
+        const Preceding preceding{samples_of(job.pcm), job.sample_rate};
+        const std::optional<Spoken> spoken = speak_text(model, job.text, job.options, Split::Refused, on_audio, on_progress, &running,
+                                                        cancellation, job.pcm.empty() ? nullptr : &preceding);
         if (!spoken) {
             terminal = cancelled_line(job.id);
         } else {
@@ -292,7 +294,7 @@ int run_worker(const CommandLine & line, FILE * out) {
     if (!defaults.empty()) std::fprintf(stderr, "speech worker: by default %s\n", options_text(defaults).c_str());
 
     const speech_model * loaded = model.get();
-    Inbox & inbox = *new Inbox(protocol, speech_model_info_task(m), speech_model_info_name(m),
+    Inbox & inbox = *new Inbox(protocol, speech_model_info_task(m), speech_model_info_takes(m, SPEECH_OPT_ORIGINAL_TEXT), speech_model_info_name(m),
                                [loaded, m, defaults_json](const Job & job) { return answer_at_once(loaded, m, defaults_json, job); });
     std::thread reader([&inbox] { inbox.read(std::cin); });
     reader.detach();

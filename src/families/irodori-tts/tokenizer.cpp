@@ -47,8 +47,9 @@ Tokenizer::Tokenizer(const ModelFile & m) {
             merges_.emplace((uint64_t) (uint32_t) left[r] << 32 | (uint32_t) right[r], Merge{(int32_t) r, merged->second});
         }
     } else {
+        // The model scores its own pieces; the added tokens past them never reach it.
         scores_ = m.f64_array("irodori-tts.tokenizer.scores");
-        if (scores_.size() != tokens_.size()) throw Error(Fault::File, m.path() + ": the tokenizer does not have a score for each token");
+        if (scores_.size() > tokens_.size()) throw Error(Fault::File, m.path() + ": the tokenizer has more scores than tokens");
         double lowest = 0;
         for (double score : scores_) lowest = std::min(lowest, score);
         unknown_score_ = lowest - kUnknownPenalty;
@@ -111,7 +112,7 @@ void Tokenizer::encode_unigram(const std::string & s, std::vector<int32_t> & ids
         bool covered = false;
         for (size_t length = 1; length <= longest_ && start + length <= n; length++) {
             const auto it = ids_.find(s.substr(start, length));
-            if (it == ids_.end()) continue;
+            if (it == ids_.end() || (size_t) it->second >= scores_.size()) continue;
             PathEnd & end = best[start + length];
             const double score = till_here + scores_[it->second];
             if (end.start < 0 || score > end.score) end = {it->second, score, (int64_t) start};

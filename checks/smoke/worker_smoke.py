@@ -6,7 +6,9 @@ threads and the voices of --add-voice), info and count_tokens, also answered whi
 reported and repeats it too; cancels while a request waits, while it runs, of an unknown id, and after an end, whose id
 a later request then reuses; a second request under an id in flight; each error with its code and option (members the
 message does not have, values of the wrong type, out of range or not taken, a missing text, lines that are not JSON
-objects or have no id or type, the other task's messages); chunks to a synthesis model; add_voice, and a recording
+objects or have no id or type, the other task's messages); for a model that continues audio, chunks of it before a
+synthesize with its text, repeated by their seed, a paragraph past one request spoken in one synthesize, and their
+missing rate and text refused, and for any other, chunks refused; add_voice, and a recording
 refused by a model that takes voice files alone; for
 Irodori-TTS a fixed length, the progress of a long sampler, a paragraph past what one request speaks spoken in one
 synthesize, whose reported seed repeats it, and a run with no place to cut refused, naming it, for Drama 3 max_seconds,
@@ -195,9 +197,15 @@ if irodori:
     expect_error({"type": "synthesize", "id": "e15", "text": "あ。", "voice": voice, "keep_tail": True, "tail_window_size": 5},
                  "invalid_argument", "tail_window_size")
     if "cfg_scale_text" in takes:
-        speak("g", text="はい。", steps=4, cfg_guidance_mode="joint", cfg_scale_text=4, cfg_scale_speaker=4, speaker_kv_scale=1.5)
-        expect_error({"type": "synthesize", "id": "e16", "text": "あ。", "voice": voice, "cfg_guidance_mode": "joint", "cfg_scale_text": 3,
-                      "cfg_scale_speaker": 5}, "invalid_argument", "cfg_guidance_mode")
+        modes = next(o["choices"] for o in info["options"] if o["name"] == "cfg_guidance_mode")
+        if "joint" in modes:
+            speak("g", text="はい。", steps=4, cfg_guidance_mode="joint", cfg_scale_text=4, cfg_scale_speaker=4, speaker_kv_scale=1.5)
+            expect_error({"type": "synthesize", "id": "e16", "text": "あ。", "voice": voice, "cfg_guidance_mode": "joint", "cfg_scale_text": 3,
+                          "cfg_scale_speaker": 5}, "invalid_argument", "cfg_guidance_mode")
+        else:
+            speak("g", text="はい。", steps=4, cfg_guidance_mode="alternating", cfg_scale_text=4, cfg_scale_speaker=4, speaker_kv_scale=1.5)
+            expect_error({"type": "synthesize", "id": "e16", "text": "あ。", "voice": voice, "cfg_guidance_mode": "joint"}, "out_of_range",
+                         "cfg_guidance_mode")
         # The largest scale the range takes, whose guidance overflows the float32, gives speech that is not finite, refused
         # naming no option.
         largest = next(o["maximum"] for o in info["options"] if o["name"] == "cfg_scale_text")
@@ -252,14 +260,44 @@ else:
     expect_error({"type": "synthesize", "id": "e18", "text": "あ。", "voice": voice, "instructions": "怒った口調で"}, "unsupported",
                  "instructions")
 
-# The other task's messages: a chunk opens a recognition request answered unsupported, whose later lines are dropped.
-w.request({"type": "chunk", "id": "r", "seq": 0, "pcm": ""})
-w.terminal("r", "error", "unsupported", "type")
-w.send({"type": "chunk", "id": "r", "seq": 1, "pcm": ""})
-w.send({"type": "transcribe", "id": "r", "sample_rate": 16000})
+if "original_text" in {o["name"] for o in info["options"]}:
+    # A model that continues audio takes it as chunks before the synthesize, which gives their rate and text. The same
+    # seed then speaks the same continuation, which differs from the speech without the audio before it.
+    def chunks(id, pcm, size=32000):
+        for seq, at in enumerate(range(0, len(pcm), size)):
+            w.send({"type": "chunk", "id": id, "seq": seq, "pcm": base64.b64encode(pcm[at:at + size]).decode()})
+
+    then = "明後日は雨の予報です。"
+    chunks("o", pcm_a)
+    pcm_o, end_o = speak("o", text=then, seed=4, original_text=TEXT, sample_rate=rate)
+    chunks("o2", pcm_a)
+    assert speak("o2", text=then, seed=4, original_text=TEXT, sample_rate=rate)[0] == pcm_o, "the same continuation gave other audio"
+    assert speak("o3", text=then, seed=4)[0] != pcm_o, "the audio before the speech changed nothing"
+    print(f"o: {end_o['samples'] / rate:.2f} s continuing {len(pcm_a) // 2 / rate:.2f} s of chunks, repeated by its seed, other than "
+          "the speech without them")
+    chunks("e20", pcm_a)
+    expect_error({"type": "synthesize", "id": "e20", "text": then, "voice": voice, "original_text": TEXT}, "invalid_argument", "sample_rate")
+    chunks("e21", pcm_a)
+    expect_error({"type": "synthesize", "id": "e21", "text": then, "voice": voice, "sample_rate": rate}, "invalid_argument", "original_text")
+    expect_error({"type": "synthesize", "id": "e22", "text": then, "voice": voice, "original_text": TEXT}, "invalid_argument", "audio")
+    # A paragraph longer than one request speaks is spoken in one synthesize, each piece continuing the last.
+    t0 = time.perf_counter()
+    paragraph = "".join(PARAGRAPH)
+    pcm_p, end_p = speak("paragraph", text=paragraph, seed=6)
+    assert end_p["stop"] == "complete" and speak("paragraph2", text=paragraph, seed=6)[0] == pcm_p, short(end_p)
+    print(f"paragraph: {len(PARAGRAPH)} sentences, {len(pcm_p) // 2 / rate:.2f} s of audio in {time.perf_counter() - t0:.2f} s for two "
+          "runs, the seed repeating it byte for byte")
+else:
+    # Any other synthesis model takes no chunk: the chunk opens a request answered unsupported, whose later lines are
+    # dropped.
+    w.request({"type": "chunk", "id": "r", "seq": 0, "pcm": ""})
+    w.terminal("r", "error", "unsupported", "type")
+    w.send({"type": "chunk", "id": "r", "seq": 1, "pcm": ""})
+    w.send({"type": "synthesize", "id": "r", "text": "あ。", "voice": voice})
+    print("chunk: unsupported once, the request's later lines dropped")
 w.request({"type": "transcribe", "id": "r3", "sample_rate": 16000})
 w.terminal("r3", "error", "unsupported", "type")
-print("chunk and transcribe: unsupported once, the request's later lines dropped")
+print("transcribe: unsupported")
 
 # Lines that name no request are answered without an id.
 for line in ["this is not JSON", '["id", "h"]', '{"type": "synthesize", "text": "あ。"}', '{"type": "synthesize", "id": 5}',

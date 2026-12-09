@@ -1,0 +1,21 @@
+[project]
+name = "speech-cpp-cohere-transcribe-reference"
+version = "0"
+description = "Runs Cohere Transcribe 2.0 through transformers' own implementation to dump reference tensors, and converts its weights to GGUF"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  # Cohere ASR v2 is in transformers' main branch alone, from 581cb557 (2026-12-07) on.
+  "transformers @ git+https://github.com/huggingface/transformers@1c5aa9c04e8123fb20d57a86d55d9c2d01d5ff49",
+  "torch==2.10.0",
+  "torchaudio==2.10.0",
+  "numpy",
+  "soundfile",
+  "huggingface_hub",
+  "safetensors",
+  "tokenizers",
+  "sentencepiece",
+  "gguf",
+]
+
+[tool.uv]
+package = false

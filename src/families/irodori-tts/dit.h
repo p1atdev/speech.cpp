@@ -10,33 +10,46 @@
 namespace irodori {
 
 /**
- * What the DiT attends to besides the latent: the text, speaker and caption conditions, channel-first, and the noise
+ * What the DiT attends to besides the latent, channel-first: the text, speaker, caption and style conditions, the noise
  * that takes the speaker condition's place in a branch of RF's guidance, of the speaker condition's shape, when the
- * request asks for it. A request without a reference has no speaker tokens and one without a caption no caption tokens,
- * and the DiT then attends to none of them, as the runtime's masks of no_ref and of an empty caption make it.
+ * request asks for it, v5's text without its tags for the branch of the guidance that leaves them out, and the
+ * preceding audio of a continuation. A request without a reference has no speaker tokens, one without a caption no
+ * caption tokens, and so on; the DiT then attends to none of them, as the runtime's masks make it.
  */
 struct Conditions {
     std::vector<float> text;
     int text_tokens = 0;
+    std::vector<float> untagged;
+    int untagged_tokens = 0;
     std::vector<float> speaker;
     int speaker_tokens = 0;
     std::vector<float> speaker_noise;
     std::vector<float> caption;
     int caption_tokens = 0;
+    std::vector<float> style;
+    int style_tokens = 0;
+    /**
+     * The prefix encoder's states of the history, one per patch of `prefix_patch` frames, each at its first frame on
+     * the axis of positions that the target's frames take from `target_start`, the history's length, on.
+     */
+    std::vector<float> prefix;
+    int prefix_tokens = 0, prefix_patch = 0, target_start = 0;
 };
 
 /**
  * What one latent of the DiT's batch attends to besides itself. RF's guidance runs the latent again without the text,
- * without the speaker, with noise in the speaker's place, or without the caption. `scaled` says whether a request's
- * scale of the speaker's keys and values reaches the branch, which the runtime leaves off the joint guidance's branch
- * without every condition.
+ * with the text without its tags, without the speaker, with noise in the speaker's place, without the caption or
+ * without the style. `scaled` says whether a request's scale of the speaker's keys and values reaches the branch, which
+ * v4's runtime leaves off the joint guidance's branch without every condition.
  */
 struct Branch {
     enum class Speaker { Kept, Left, Noise };
     bool text = true;
+    bool tags = true;
     Speaker speaker = Speaker::Kept;
     bool scaled = true;
     bool caption = true;
+    bool style = true;
 };
 
 /** The factor of the speaker's keys and values in the first `layers` blocks, as the runtime's speaker_kv_scale applies it. */

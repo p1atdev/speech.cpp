@@ -84,7 +84,4 @@ private:
     int max_word_frames_;
 };
 
-/** `x` rounded to the millisecond as Python's round(x, 3) rounds it: the nearest double to the nearest thousandth, ties to even. */
-double round_ms(double x);
-
 }  // namespace nemotron_transcribe

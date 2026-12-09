@@ -12,7 +12,7 @@
 
 namespace irodori {
 
-/** How a guided sampler forms the branches it guides against, in the order of kGuidanceModes. */
+/** How a guided sampler forms the branches it guides against, in the order of kGuidanceModes. v5 has no joint mode. */
 enum class GuidanceMode { Independent, Joint, Alternating };
 
 /** The names of the guidance modes, as the official runtime's cfg_guidance_mode takes them. */
@@ -28,13 +28,18 @@ constexpr const char * kSpeakerNoise = "noise";
  */
 struct Guidance {
     /**
-     * The scales of the guidance by the text, by the speaker and by the caption; a scale of 0 runs no branch without
-     * its condition.
+     * The scales of the guidance by the text, by the speaker, by the caption (v5's voice caption) and by v5's style; a
+     * scale of 0 runs no branch without its condition. v5's tags take their own scale in place of the text's while t is
+     * in their range.
      */
-    float text = 0, speaker = 0, caption = 0;
+    float text = 0, speaker = 0, caption = 0, style = 0, tag = 0;
     GuidanceMode mode = GuidanceMode::Independent;
-    /** The times the guidance runs at, from min_t to max_t, compared in double precision as the runtime compares them. */
-    double min_t = 0, max_t = 0;
+    /**
+     * The times each guidance runs at, from its earliest to max_t, compared in double precision as the runtime compares
+     * them: min_t for the text and the speaker, and in v5 one of their own for the caption, the style and the tags
+     * (which v4's file gives as min_t).
+     */
+    double min_t = 0, max_t = 0, caption_min_t = 0, style_min_t = 0, tag_min_t = 0;
     /** Whether the branch without the speaker attends to noise of the speaker condition's spread in its place. */
     bool speaker_noise = false;
     /** The factor of the starting noise. */
@@ -66,27 +71,33 @@ public:
     /** The guidance of a request that asks for none of its own: the model file's, none for MeanFlow. */
     const Guidance & guidance() const { return guidance_; }
 
+    /** What a request has to guide by, besides its text. */
+    struct Present {
+        bool reference = true, caption = false, style = false, tags = false;
+    };
+
     /**
-     * Throws, naming the option at fault, unless the runtime would run `g` in `steps` steps, for a voice with a speaker
-     * condition or, without `reference`, for one without, and for a request with a caption or, without `caption`, one
-     * without, as it is asked: the rescaling given whole, a guidance range that is not empty, the scales above 0 equal
-     * for the joint guidance, a schedule whose times fall at every step, and no setting that has no effect because of
-     * another (a guidance mode, range or speaker mode without a scale above 0 to use it, the speaker's scaling's time or
-     * layers without a scale, the speaker's guidance, noise or scaling without a reference, and the caption's scale
-     * without a caption). The runtime ignores such a setting, mostly without a word, and raises an error for the
-     * others. Returns the guidance as the runtime runs it, which has no speaker's scale without a reference and no
-     * caption's without a caption.
+     * Throws, naming the option at fault, unless the runtime would run `g` in `steps` steps for a request with the
+     * conditions `present`, as it is asked: the rescaling given whole, a guidance range that is not empty, the scales
+     * above 0 equal for the joint guidance, a schedule whose times fall at every step, and no setting that has no effect
+     * because of another (a guidance mode, range or speaker mode without a scale above 0 to use it, the speaker's
+     * scaling's time or layers without a scale, the speaker's guidance, noise or scaling without a reference, and the
+     * scale or range of the caption or the style without it). The runtime ignores such a setting, mostly without a
+     * word, and raises an error for the others. A text without tags takes the tags' scale and range, since they are
+     * settings of a request and the tags are in its text, but they guide nothing there. Returns the guidance as the runtime runs it, which has no
+     * scale of a condition the request lacks.
      */
-    Guidance check(const Guidance & g, int steps, bool reference = true, bool caption = false) const;
+    Guidance check(const Guidance & g, int steps, Present present) const;
 
     /** The times the sampler visits, steps + 1 of them, computed in float32 as torch computes them. */
     std::vector<float> schedule(int steps, float sway = 0) const;
 
     /**
      * The branches of the DiT's batch at step `step`, of time t, with every condition first, and the scale of the
-     * guidance against each of the others in `scales`. One branch where no guidance runs.
+     * guidance against each of the others in `scales`, for a request whose text has tags where `tags` says so. One
+     * branch where no guidance runs.
      */
-    std::vector<Branch> branches(int step, float t, const Guidance & g, std::vector<float> * scales = nullptr) const;
+    std::vector<Branch> branches(int step, float t, const Guidance & g, bool tags, std::vector<float> * scales = nullptr) const;
 
     /**
      * The scale of the speaker's keys and values at step `step` of the schedule `times`. The runtime scales them once
@@ -110,13 +121,27 @@ public:
     std::vector<float> velocity(const Conditions & c, const std::vector<float> & x, int frames, const std::vector<float> & times, int step,
                                 const Guidance & g, std::vector<float> * out = nullptr);
 
+    /**
+     * Whether v5's tags need a branch of their own, the text without its tags, as CfgGuidance.needs_tag_branch decides:
+     * their scale is not the text's, or their range starts later.
+     */
+    static bool tags_guided(const Guidance & g);
+
     int default_steps() const { return default_steps_; }
+    /** Whether the model takes v4's joint guidance. */
+    bool joint() const { return joint_; }
 
 private:
+    /** v5's coefficient of the tags' guidance at time t: the tags' scale in their range less the text's in its own. */
+    static float tag_coefficient(const Guidance & g, float t);
+
     const Dit & dit_;
     ggml_backend_t backend_;
     ggml_gallocr_t allocr_ = nullptr;
     int default_steps_;
+    bool joint_ = false;
+    /** Whether the caption is v5's voice caption, beside a style, rather than v4's caption of both. */
+    bool voice_caption_ = false;
     Guidance guidance_;
 };
 

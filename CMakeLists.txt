@@ -77,6 +77,8 @@ add_library(speechcommon STATIC
     src/common/expert-placement.cpp
     src/common/sampling.cpp
     src/common/sentence-segments.cpp
+    src/common/text-cuts.cpp
+    src/common/python-round.cpp
     src/common/log.cpp
     src/common/qwen3-decoder.cpp
     src/common/qwen35-decoder.cpp
@@ -96,7 +98,7 @@ endif()
 # The families the library runs, by their folders in src/families/, each with its engine, src/engines/<family>-engine.cpp.
 # A WebAssembly build takes the ones SPEECH_WASM_FAMILIES names, so that a page fetches the code of the models it runs
 # and no more; every other build takes them all, which speech and the checks need.
-set(SPEECH_ALL_FAMILIES qwen3-tts irodori-tts drama3 haru fastconformer qwen3-asr nemotron-transcribe silero-vad sortformer semamba)
+set(SPEECH_ALL_FAMILIES qwen3-tts irodori-tts drama3 haru fastconformer qwen3-asr nemotron-transcribe cohere-transcribe silero-vad sortformer semamba)
 if (EMSCRIPTEN)
     set(SPEECH_WASM_FAMILIES silero-vad CACHE STRING "The families of the WebAssembly build, by their folders in src/families/, or all")
     if (SPEECH_WASM_FAMILIES STREQUAL "all")
@@ -146,7 +148,7 @@ speech_family(irodori-tts
     src/families/irodori-tts/loudness.cpp
     src/families/irodori-tts/codec.cpp
     src/families/irodori-tts/reference.cpp
-    src/families/irodori-tts/speaker-encoder.cpp
+    src/families/irodori-tts/latent-encoder.cpp
     src/families/irodori-tts/sref.cpp
     src/families/irodori-tts/duration.cpp
     src/families/irodori-tts/dit.cpp
@@ -175,6 +177,25 @@ speech_family(fastconformer
     src/families/fastconformer/vocabulary.cpp
     src/families/fastconformer/guard.cpp
 )
+
+# Cohere Transcribe speech recognition (Cohere Labs): the family.
+speech_family(cohere-transcribe
+    src/families/cohere-transcribe/layout.cpp
+    src/families/cohere-transcribe/frontend.cpp
+    src/families/cohere-transcribe/encoder.cpp
+    src/families/cohere-transcribe/decoder.cpp
+    src/families/cohere-transcribe/text.cpp
+    src/families/cohere-transcribe/heads.cpp
+    src/families/cohere-transcribe/alignment.cpp
+    src/families/cohere-transcribe/tokenizer.cpp
+    src/families/cohere-transcribe/words.cpp
+    src/families/cohere-transcribe/split.cpp
+    src/families/cohere-transcribe/recognizer.cpp
+)
+# The alignment computes as PyTorch and NumPy do, every product and sum rounded on its own.
+if(NOT MSVC)
+    set_source_files_properties(src/families/cohere-transcribe/alignment.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+endif()
 
 # Qwen3-ASR speech recognition (Qwen): the family.
 speech_family(qwen3-asr
@@ -572,6 +593,13 @@ foreach(stage vocabulary words streaming)
     add_executable(fastconformer-${stage}-check checks/fastconformer/fastconformer-${stage}-check.cpp tools/common/json-reader.cpp)
     target_include_directories(fastconformer-${stage}-check PRIVATE checks tools/common)
     target_link_libraries(fastconformer-${stage}-check PRIVATE fastconformer)
+endforeach()
+
+# The checks of Cohere Transcribe's stages, which read each dump's meta.json with the JSON reader of `speech`.
+foreach(stage frontend encoder decoder text alignment)
+    add_executable(cohere-transcribe-${stage}-check checks/cohere-transcribe/cohere-transcribe-${stage}-check.cpp tools/common/json-reader.cpp)
+    target_include_directories(cohere-transcribe-${stage}-check PRIVATE checks checks/cohere-transcribe tools/common)
+    target_link_libraries(cohere-transcribe-${stage}-check PRIVATE coheretranscribe)
 endforeach()
 
 # The checks of Qwen3-ASR's stages.

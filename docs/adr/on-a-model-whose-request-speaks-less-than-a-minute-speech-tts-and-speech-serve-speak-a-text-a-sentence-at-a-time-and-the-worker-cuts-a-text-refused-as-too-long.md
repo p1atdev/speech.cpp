@@ -2,11 +2,11 @@
 
 ## Context
 
-A synthesis request of the library speaks one text. Irodori-TTS speaks at most 30 s in a request and refuses a text
+A synthesis request of the library speaks one text. Irodori-TTS v4 speaks at most 30 s in a request and refuses a text
 whose speech it predicts to last longer
 ([the record of speed and length](a-synthesis-sets-speed-and-length-only-where-the-model-can-and-reports-its-seed-and-stop.md)),
 and a few sentences pass that. Qwen3-TTS speaks up to 655 s and Drama 3 up to 95 s a chunk, so a paragraph is one
-request. An OpenAI client sends `/v1/audio/speech` a paragraph or more, and `speech tts` takes a whole text, while ASIST,
+request, and Irodori-TTS v5 speaks a text of any length in one request, each piece continuing the speech before it. An OpenAI client sends `/v1/audio/speech` a paragraph or more, and `speech tts` takes a whole text, while ASIST,
 through the worker, cuts its replies into sentences itself; yet a sentence of ASIST's can still be refused, as 226
 characters of Japanese were predicted at 33.0 s in one of its voices (2026-10-09). Irodori-TTS-Server cuts every input
 of 80 characters or more at its punctuation and joins the audio directly, which leaves 0.15 s between sentences in the
@@ -18,8 +18,8 @@ voice none, where one request pauses about 1.1 s.
   stays one text.
 - **A model whose longest request is under 60 s speaks a text of several sentences one sentence at a time** in
   `speech tts` and `speech serve`. The longest request is the upper bound of its `seconds` or `max_seconds` option from
-  the model information, so no family is told by its name: Irodori-TTS speaks by sentence, and Qwen3-TTS and Drama 3 read
-  a text whole, their prosody running across the sentences.
+  the model information, so no family is told by its name: Irodori-TTS v4 speaks by sentence, and Qwen3-TTS, Drama 3
+  and Irodori-TTS v5, whose longest is 60 s, read a text whole, their prosody running across the sentences.
 - **The worker speaks a text as one request, since its caller chose the text**, and on such a model cuts it only where
   the library refuses it as too long, so that a text it spoke whole sounds the same and one the library refuses is
   spoken.
@@ -49,7 +49,7 @@ The alternatives were turned down:
 
 ## Consequences
 
-`speech serve` speaks an `input` of any length on Irodori-TTS, its first audio after the first sentence's, and
-`speech tts` does the same and reports how many requests a text took. A text of several sentences on Irodori-TTS sounds
+`speech serve` speaks an `input` of any length on Irodori-TTS v4, its first audio after the first sentence's, and
+`speech tts` does the same and reports how many requests a text took. A text of several sentences on Irodori-TTS v4 sounds
 otherwise than one request of it would. The worker answers a text it cut with one `end` for all its pieces, whose
 `samples` count the pauses at the joins.

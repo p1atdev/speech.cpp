@@ -8,6 +8,7 @@
 #include "cancellation.h"
 #include "library.h"
 #include "request-options.h"
+#include "text-cuts.h"
 
 // Speaking a text a sentence at a time, for a model whose request speaks only a short time: Irodori-TTS speaks at most
 // 30 s in a request, which a few sentences pass, and refuses a text whose speech it predicts to last longer. Such a
@@ -15,16 +16,6 @@
 // requests is passed on as it is made, each join after a sentence holding the pause of one inside a request. A model
 // whose request speaks longer reads a text in one request, with its prosody across the sentences.
 
-/** Where a text is cut: after its sentences, after its clauses, or at its spaces. */
-enum class Cut { Sentences, Clauses, Words };
-
-/**
- * The pieces of `text` cut after each end of a sentence (。｡！？． always; . ! ? when a space or the end follows;
- * a line break), or after each comma (、､，；, and , ; when a space or the end follows) with the closing marks that
- * follow them, or at each run of spaces, each without the spaces around it; pieces of nothing but spaces are left
- * out.
- */
-std::vector<std::string> cut_text(const std::string & text, Cut cut);
 
 /**
  * The longest speech one synthesis request of the model makes, in seconds: the upper bound of its option seconds, or
@@ -47,6 +38,12 @@ struct Spoken {
     size_t requests = 0;
 };
 
+/** The audio a synthesis continues, which a model that takes original_text takes with that option: mono samples. */
+struct Preceding {
+    std::vector<float> samples;
+    int sample_rate = 0;
+};
+
 /** Where a model that speaks by sentence begins to cut a text into requests. */
 enum class Split {
     /** Each sentence of a text of several is a request of its own: speech tts and speech serve. */
@@ -64,8 +61,9 @@ enum class Split {
  * its commas where it is one sentence, or at its spaces where it has none, and each piece is spoken the same way in turn; a piece
  * with no place to cut that the library refuses fails, naming the piece. The options' seed, or the first request's,
  * applies to every request. A request that stops other than complete ends the synthesis. It returns nothing once
- * cancelled, by `cancellation` or by a callback returning nonzero; a failure of the library throws.
+ * cancelled, by `cancellation` or by a callback returning nonzero; a failure of the library throws. The first request
+ * continues `preceding` where it is given.
  */
 std::optional<Spoken> speak_text(speech_model * model, const std::string & text, const std::vector<RequestOption> & options, Split split,
                                  speech_audio_callback on_audio, speech_progress_callback on_progress, void * user_data,
-                                 Cancellation & cancellation);
+                                 Cancellation & cancellation, const Preceding * preceding = nullptr);

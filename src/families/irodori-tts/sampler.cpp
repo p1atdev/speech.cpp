@@ -7,6 +7,7 @@
 #include <random>
 
 #include "error.h"
+#include "python-round.h"
 
 namespace irodori {
 
@@ -35,12 +36,27 @@ std::string number(double v) {
 Sampler::Sampler(const Dit & dit, const ModelFile & m, ggml_backend_t backend) : dit_(dit), backend_(backend) {
     default_steps_ = (int) m.u32("irodori-tts.sampler.default_steps");
     if (!dit.meanflow()) {
-        guidance_.text = m.f32("irodori-tts.sampler.cfg_text");
-        guidance_.speaker = m.f32("irodori-tts.sampler.cfg_speaker");
-        if (m.boolean("irodori-tts.caption_condition")) guidance_.caption = m.f32("irodori-tts.sampler.cfg_caption");
-        guidance_.min_t = m.f32("irodori-tts.sampler.cfg_min_t");
-        guidance_.max_t = m.f32("irodori-tts.sampler.cfg_max_t");
-        guidance_.speaker_kv_min_t = m.f32("irodori-tts.sampler.speaker_kv_min_t");
+        // The times as the official code writes them, which the runtime compares in double precision.
+        const std::string p = "irodori-tts.sampler.";
+        guidance_.text = m.f32(p + "cfg_text");
+        guidance_.speaker = m.f32(p + "cfg_speaker");
+        guidance_.min_t = shortest_decimal(m.f32(p + "cfg_min_t"));
+        guidance_.max_t = shortest_decimal(m.f32(p + "cfg_max_t"));
+        if (m.boolean("irodori-tts.caption_condition")) {
+            guidance_.caption = m.f32(p + "cfg_caption");
+            guidance_.caption_min_t = shortest_decimal(m.f32(p + "cfg_min_t_caption"));
+        }
+        if (m.boolean("irodori-tts.style_condition")) {
+            guidance_.style = m.f32(p + "cfg_style");
+            guidance_.style_min_t = shortest_decimal(m.f32(p + "cfg_min_t_style"));
+        }
+        if (m.boolean("irodori-tts.text.tags")) {
+            guidance_.tag = m.f32(p + "cfg_tag");
+            guidance_.tag_min_t = shortest_decimal(m.f32(p + "cfg_min_t_tag"));
+        }
+        joint_ = m.boolean(p + "joint_guidance");
+        voice_caption_ = m.boolean("irodori-tts.style_condition");
+        guidance_.speaker_kv_min_t = m.f32(p + "speaker_kv_min_t");
         guidance_.speaker_kv_layers = (int) m.u32("irodori-tts.dit.num_layers");
     }
     allocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
@@ -50,11 +66,30 @@ Sampler::~Sampler() {
     if (allocr_) ggml_gallocr_free(allocr_);
 }
 
-Guidance Sampler::check(const Guidance & g, int steps, bool reference, bool caption) const {
-    if (!caption && g.caption != guidance_.caption && g.caption != 0) {
-        throw Error(Fault::InvalidArgument, "a request without instructions has no caption to guide by, so cfg_scale_instructions has no effect; leave it out",
-                    "cfg_scale_instructions");
+Guidance Sampler::check(const Guidance & g, int steps, Present present) const {
+    // v4's caption is a request's instructions; v5's is its voice caption, and its style the instructions.
+    const bool v5 = voice_caption_;
+    struct Idle {
+        bool present;
+        bool set;
+        const char * option;
+        const char * what;
+    };
+    for (const Idle & i : {Idle{present.caption, g.caption != guidance_.caption && g.caption != 0, v5 ? "cfg_scale_voice_caption" : "cfg_scale_instructions",
+                                v5 ? "a voice caption" : "instructions"},
+                           Idle{present.caption, v5 && g.caption_min_t != guidance_.caption_min_t, "cfg_min_t_voice_caption", "a voice caption"},
+                           Idle{present.style, g.style != guidance_.style && g.style != 0, "cfg_scale_instructions", "instructions"},
+                           Idle{present.style, g.style_min_t != guidance_.style_min_t, "cfg_min_t_instructions", "instructions"}}) {
+        if (!i.present && i.set) {
+            throw Error(Fault::InvalidArgument,
+                        std::string("a request without ") + i.what + " has nothing for " + i.option + " to guide by, so it has no effect; leave it out",
+                        i.option);
+        }
     }
+    if (g.mode == GuidanceMode::Joint && !joint_) {
+        throw Error(Fault::InvalidArgument, "this model has no joint guidance; give cfg_guidance_mode independent or alternating", "cfg_guidance_mode");
+    }
+    const bool reference = present.reference;
     if (!reference) {
         // Without a reference the runtime turns the speaker's guidance off and ignores what would steer it.
         const char * idle = g.speaker != guidance_.speaker && g.speaker != 0 ? "cfg_scale_speaker"
@@ -86,11 +121,29 @@ Guidance Sampler::check(const Guidance & g, int steps, bool reference, bool capt
                         ", so the guidance runs at no step; give a cfg_min_t no greater than cfg_max_t",
                     "cfg_min_t");
     }
+    struct Range {
+        bool guided;
+        double min_t;
+        const char * option;
+    };
+    // The range of a condition the request lacks, or does not guide, runs at no step whatever it is.
+    for (const Range & range : {Range{present.caption && g.caption > 0, g.caption_min_t, "cfg_min_t_voice_caption"},
+                                Range{present.style && g.style > 0, g.style_min_t, "cfg_min_t_instructions"},
+                                Range{present.tags && g.tag > 0, g.tag_min_t, "cfg_min_t_tag"}}) {
+        const auto [guided, min_t, option] = range;
+        if (guided && min_t > g.max_t) {
+            throw Error(Fault::InvalidArgument,
+                        std::string(option) + " is " + number(min_t) + " and cfg_max_t " + number(g.max_t) +
+                            ", so that guidance runs at no step; give one no greater than cfg_max_t",
+                        option);
+        }
+    }
     Guidance run = g;
     if (!reference) run.speaker = 0;
-    if (!caption) run.caption = 0;
+    if (!present.caption) run.caption = 0;
+    if (!present.style) run.style = 0;
     const bool speaker = run.speaker > 0;
-    if (run.text <= 0 && !speaker && run.caption <= 0) {
+    if (run.text <= 0 && !speaker && run.caption <= 0 && run.style <= 0 && !(present.tags && run.tag > 0)) {
         // Without a scale above 0 for a condition the request has, the runtime runs no guidance and ignores how it
         // would have run.
         const char * idle = g.mode != guidance_.mode       ? "cfg_guidance_mode"
@@ -156,44 +209,77 @@ std::vector<float> Sampler::schedule(int steps, float sway) const {
     return t;
 }
 
-std::vector<Branch> Sampler::branches(int step, float t, const Guidance & g, std::vector<float> * scales) const {
+bool Sampler::tags_guided(const Guidance & g) {
+    const float text = std::max(0.0f, g.text);
+    return g.tag != text || (text > 0 && g.tag_min_t > g.min_t);
+}
+
+float Sampler::tag_coefficient(const Guidance & g, float t) {
+    const double at = t, start = std::max(g.tag_min_t, g.min_t);
+    return (start <= at && at <= g.max_t ? g.tag : 0.0f) - (g.text > 0 && g.min_t <= at && at <= g.max_t ? g.text : 0.0f);
+}
+
+std::vector<Branch> Sampler::branches(int step, float t, const Guidance & g, bool tags, std::vector<float> * scales) const {
     std::vector<Branch> out(1);
     if (scales) scales->clear();
-    enum class Condition { Text, Speaker, Caption };
+    if (dit_.meanflow()) return out;
+    enum class Condition { Text, Speaker, Caption, Style, Tag };
     struct Guide {
         Condition condition;
         float scale;
+        double min_t;
     };
-    // The runtime's order: the text's guidance added first, then the speaker's, then the caption's.
+    // The runtime's order: the text's guidance added first, then the speaker's, the caption's, the style's and the
+    // tags'. v4's caption takes the text's range, which its file and its requests give it.
     std::vector<Guide> enabled;
-    if (g.text > 0) enabled.push_back({Condition::Text, g.text});
-    if (g.speaker > 0) enabled.push_back({Condition::Speaker, g.speaker});
-    if (g.caption > 0) enabled.push_back({Condition::Caption, g.caption});
-    if (dit_.meanflow() || enabled.empty() || !((double) t >= g.min_t && (double) t <= g.max_t)) return out;
+    if (g.text > 0) enabled.push_back({Condition::Text, g.text, g.min_t});
+    if (g.speaker > 0) enabled.push_back({Condition::Speaker, g.speaker, g.min_t});
+    if (g.caption > 0) enabled.push_back({Condition::Caption, g.caption, g.caption_min_t});
+    if (g.style > 0) enabled.push_back({Condition::Style, g.style, g.style_min_t});
+    // The tags' branch takes the text without them; its coefficient may be negative, where the text's guidance runs
+    // and the tags' does not.
+    const bool tagged = tags && tags_guided(g);
+    const auto active = [&](const Guide & e) { return e.min_t <= (double) t && (double) t <= g.max_t; };
+    const float tag_scale = tagged ? tag_coefficient(g, t) : 0.0f;
     const Branch::Speaker left = g.speaker_noise ? Branch::Speaker::Noise : Branch::Speaker::Left;
-    auto without = [&](const Guide & e) {
+    auto without = [&](Condition c) {
         Branch b;
-        if (e.condition == Condition::Text) b.text = false;
-        if (e.condition == Condition::Speaker) b.speaker = left;
-        if (e.condition == Condition::Caption) b.caption = false;
+        if (c == Condition::Text) b.text = false;
+        if (c == Condition::Speaker) b.speaker = left;
+        if (c == Condition::Caption) b.caption = false;
+        if (c == Condition::Style) b.style = false;
+        if (c == Condition::Tag) b.tags = false;
         return b;
+    };
+    auto add = [&](Condition c, float scale) {
+        out.push_back(without(c));
+        if (scales) scales->push_back(scale);
     };
     switch (g.mode) {
         case GuidanceMode::Independent:
             for (const Guide & e : enabled) {
-                out.push_back(without(e));
-                if (scales) scales->push_back(e.scale);
+                if (active(e)) add(e.condition, e.scale);
             }
+            if (tag_scale != 0) add(Condition::Tag, tag_scale);
             break;
         case GuidanceMode::Joint:
-            out.push_back({false, left, false, false});
+            if (enabled.empty() || !active(enabled[0])) break;
+            out.push_back({false, true, left, false, false, false});
             if (scales) scales->push_back(enabled[0].scale);
             break;
         case GuidanceMode::Alternating: {
-            // The runtime counts the steps without guidance too.
-            const Guide & e = enabled[(size_t) step % enabled.size()];
-            out.push_back(without(e));
-            if (scales) scales->push_back(e.scale);
+            // The turns go round the conditions guided at this step, the tags' riding on the text's; the runtime counts
+            // the steps without guidance too.
+            std::vector<Condition> turns;
+            for (Condition c : {Condition::Text, Condition::Speaker, Condition::Caption, Condition::Style}) {
+                const auto e = std::find_if(enabled.begin(), enabled.end(), [&](const Guide & x) { return x.condition == c; });
+                if ((e != enabled.end() && active(*e)) || (c == Condition::Text && tag_scale != 0)) turns.push_back(c);
+            }
+            if (turns.empty()) break;
+            const Condition turn = turns[(size_t) step % turns.size()];
+            const auto e = std::find_if(enabled.begin(), enabled.end(), [&](const Guide & x) { return x.condition == turn; });
+            if (e != enabled.end() && active(*e)) add(turn, e->scale);
+            if (turn == Condition::Text && tag_scale != 0) add(Condition::Tag, tag_scale);
             break;
         }
     }
@@ -209,7 +295,7 @@ std::vector<float> Sampler::velocity(const Conditions & c, const std::vector<flo
                                      const Guidance & g, std::vector<float> * out) {
     const float t = times[step], t_next = times[step + 1];
     std::vector<float> scales;
-    const std::vector<Branch> b = branches(step, t, g, &scales);
+    const std::vector<Branch> b = branches(step, t, g, c.untagged_tokens > 0, &scales);
     Graph graph;
     ggml_tensor * result = dit_.build(graph, x, frames, t, t - t_next, c, b, speaker_scale(g, times, step));
     graph.output(result);

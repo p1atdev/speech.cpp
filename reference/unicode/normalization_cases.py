@@ -1,6 +1,7 @@
 """Writes <out dir>/normalization-cases.tsv, the cases checks/common/unicode-check compares src/common/unicode.cpp's
 normalization with: one line per text, its UTF-8 in hex, then, each after a tab and in hex, its NFC and NFKC by the
-tokenizers library (Unicode 9.0) and its NFC and NFKC by this Python's unicodedata (Unicode 13.0).
+tokenizers library (Unicode 9.0), its NFC and NFKC by this Python's unicodedata (Unicode 13.0), and its NFC, NFKC and
+str.casefold() by Python 3.12's (Unicode 15.0), which the script runs through uv.
 
 usage: uv run python normalization_cases.py <out dir>
 
@@ -13,11 +14,15 @@ A text holds several pieces, each after U+0001, which neither composes nor reord
 - the two code points of every canonical decomposition of two, composed or excluded, alone and with a mark of class
   220 and of 230 between them, which blocks the composition or not,
 - every leading and vowel jamo, alone, with each trailing jamo, and as a syllable with each trailing jamo,
-- texts that are not in NFC, as macOS writes Japanese file names, and random sequences of the code points above.
+- texts that are not in NFC, as macOS writes Japanese file names, and random sequences of the code points above,
+- the code points of each kind above that Python 3.12 adds, and every code point str.casefold() changes, alone and in
+  random sequences.
 """
 
+import json
 import os
 import random
+import subprocess
 import sys
 import unicodedata
 
@@ -64,12 +69,45 @@ draw = pieces_alone + [ord(c) for c in "aeiouAEIOU <>=\u3042\u304b\u30ab\u30cf"]
 for _ in range(2000):
     texts.append(["".join(chr(rng.choice(draw)) for _ in range(rng.randint(2, 12))) for _ in range(4)])
 
+# Python 3.12's code points of each kind that 3.10 lacks, and those str.casefold() changes; then the normalizations of
+# every text by Python 3.12, read from stdin as a JSON list and written as one.
+PYTHON_312 = r"""
+import json, sys, unicodedata
+assert unicodedata.unidata_version == "15.0.0", unicodedata.unidata_version
+if sys.argv[1] == "code points":
+    cps = [cp for cp in range(0x110000) if not 0xD800 <= cp <= 0xDFFF]
+    json.dump({"kinds": [cp for cp in cps if unicodedata.decomposition(chr(cp)) or unicodedata.combining(chr(cp))],
+               "folded": [cp for cp in cps if chr(cp).casefold() != chr(cp)]}, sys.stdout)
+else:
+    texts = json.load(sys.stdin)
+    json.dump([[unicodedata.normalize("NFC", t), unicodedata.normalize("NFKC", t), t.casefold()] for t in texts], sys.stdout)
+"""
+
+
+def python_312(argument, given=None):
+    run = subprocess.run(["uv", "run", "--no-project", "--python", "3.12", "python", "-I", "-c", PYTHON_312, argument],
+                         input=json.dumps(given), check=True, capture_output=True, text=True)
+    return json.loads(run.stdout)
+
+
+code_points = python_312("code points")
+added = sorted(set(code_points["kinds"]) - set(pieces_alone))
+for i in range(0, len(added), 64):
+    texts.append([chr(cp) for cp in added[i:i + 64]])
+folded = code_points["folded"]
+for i in range(0, len(folded), 64):
+    texts.append([chr(cp) for cp in folded[i:i + 64]])
+draw = added + folded + [ord(c) for c in "aAsS\u03a3\u0301"] * 10
+for _ in range(500):
+    texts.append(["".join(chr(rng.choice(draw)) for _ in range(rng.randint(2, 12))) for _ in range(4)])
+
 forms = [normalizers.NFC(), normalizers.NFKC()]
 os.makedirs(sys.argv[1], exist_ok=True)
 path = os.path.join(sys.argv[1], "normalization-cases.tsv")
+joined = [SEP + SEP.join(pieces) for pieces in texts]
+by_312 = python_312("normalize", joined)
 with open(path, "w") as f:
-    for pieces in texts:
-        text = SEP + SEP.join(pieces)
-        outs = [n.normalize_str(text) for n in forms] + [unicodedata.normalize(form, text) for form in ("NFC", "NFKC")]
+    for text, outs_312 in zip(joined, by_312):
+        outs = [n.normalize_str(text) for n in forms] + [unicodedata.normalize(form, text) for form in ("NFC", "NFKC")] + outs_312
         f.write("\t".join(s.encode("utf-8").hex() for s in [text] + outs) + "\n")
 print(len(texts), "texts ->", path)

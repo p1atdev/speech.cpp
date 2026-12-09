@@ -32,7 +32,7 @@ read these names.
   holds `<general.source.repo_url>/tree/<revision>`. A size the model's name does not give is counted from the tensors
   as gguf-py counts them, and `general.file_type` names the type that holds most of the tensors' bytes. Qwen3-TTS
   reads its size label where the official code reads `tts_model_size`
-  ([instructions](the-option-instructions-carries-qwen3-tts-instruct-and-irodori-tts-caption.md)).
+  ([instructions](the-option-instructions-carries-qwen3-tts-instruct-and-irodori-tts-caption-of-how-to-speak.md)).
 - **Every other key is under `speech.`** when any family can have it, and under the architecture's name when it is the
   family's own. A key nothing reads is not written.
 

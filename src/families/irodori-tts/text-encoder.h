@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "graph.h"
@@ -8,13 +9,14 @@
 
 namespace irodori {
 
-/** A condition that the text backbone makes of tokens, by its projector and norm. */
-enum class Condition { Text, Caption };
+/** A condition that a backbone makes of tokens, by its projector and norm: the text, the (voice) caption or the style. */
+enum class Condition { Text, Caption, Style };
 
 /**
- * The text and the caption conditions: a pretrained backbone on the tokens, which the two share, then the condition's
- * own residual projector and norm that map the backbone's channels to the condition's space. The backbone is
- * ModernBERT-ja in v4.1-Small and T5Gemma 2's text encoder, a bidirectional Gemma 3, in v4-Large.
+ * The text, caption and style conditions: a pretrained backbone on the tokens, then the condition's own residual
+ * projector and norm that map the backbone's channels to the condition's space. The backbone is ModernBERT-ja in
+ * v4.1-Small and v5 and T5Gemma 2's text encoder, a bidirectional Gemma 3, in v4-Large. v4's caption shares the text's
+ * backbone; v5's captions have a ModernBERT-ja of their own.
  *
  * The official runtime pads the tokens to 256 (512 for a caption) and masks the padding out of every attention; a
  * padded position never reaches a real one, so this runs on the real tokens alone.
@@ -34,11 +36,11 @@ public:
     int max_tokens() const { return max_tokens_; }
 
 private:
-    ggml_tensor * modernbert(Graph & g, const std::vector<int32_t> & ids, std::vector<ggml_tensor *> * layers) const;
+    ggml_tensor * modernbert(Graph & g, const std::vector<int32_t> & ids, const std::string & prefix, std::vector<ggml_tensor *> * layers) const;
     ggml_tensor * t5gemma2(Graph & g, const std::vector<int32_t> & ids, std::vector<ggml_tensor *> * layers) const;
 
     const ModelFile & m_;
-    bool gemma_;
+    bool gemma_, own_caption_backbone_ = false;
     int hidden_, heads_, layers_, dim_, max_tokens_;
     float eps_, norm_eps_, theta_global_, theta_local_;
     std::vector<int32_t> global_;

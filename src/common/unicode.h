@@ -13,6 +13,8 @@ enum class UnicodeVersion : uint8_t {
     V9 = 9,
     /** The tables of Python 3.10's unicodedata. */
     V13 = 13,
+    /** The tables of Python 3.12's unicodedata. */
+    V15 = 15,
 };
 
 /** The NFC of `text` by the tables of `version`. */
@@ -30,6 +32,9 @@ bool python_space(uint32_t cp);
  * before none, with the case-ignorable characters between them looked past.
  */
 std::vector<uint32_t> python_lower(const std::vector<uint32_t> & text);
+
+/** `text` as Python 3.12's str.casefold() writes it: each code point as its full case folding, Unicode 15.0's. */
+std::vector<uint32_t> python_casefold(const std::vector<uint32_t> & text);
 
 /** Whether Python 3.10's str.isdigit() takes `cp` for a digit, a character whose numeric type is Digit or Decimal. */
 bool python_digit(uint32_t cp);

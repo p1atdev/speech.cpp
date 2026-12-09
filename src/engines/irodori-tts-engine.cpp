@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "engine.h"
+#include "python-round.h"
 #include "error.h"
 #include "irodori-tts/sref.h"
 #include "irodori-tts/synthesizer.h"
@@ -41,10 +42,16 @@ public:
         if (synth_.has_null_speaker()) voices_.emplace(kNoReference, irodori::Voice{});
     }
 
-    speech_stop speak(const std::string & text, const RequestValues & values, Run & run) override {
+    speech_stop speak(const std::string & text, const std::vector<float> & preceding, const RequestValues & values, Run & run) override {
         irodori::Request r;
         r.text = text;
-        if (values.has(SPEECH_OPT_INSTRUCTIONS)) r.caption = values.string(SPEECH_OPT_INSTRUCTIONS);
+        // v4's caption is the instructions; v5 takes a voice caption beside them, and the instructions are its style.
+        if (values.has(SPEECH_OPT_INSTRUCTIONS)) (synth_.has_style() ? r.style : r.caption) = values.string(SPEECH_OPT_INSTRUCTIONS);
+        if (values.has(SPEECH_OPT_VOICE_CAPTION)) r.caption = values.string(SPEECH_OPT_VOICE_CAPTION);
+        if (!preceding.empty()) {
+            r.original_text = values.string(SPEECH_OPT_ORIGINAL_TEXT);
+            r.history = synth_.encode_history(preceding, synth_.sample_rate());
+        }
         r.seed = (uint64_t) values.integer(SPEECH_OPT_SEED);
         r.steps = (int) values.integer(SPEECH_OPT_STEPS);
         r.length.seconds = values.has(SPEECH_OPT_SECONDS) ? values.number(SPEECH_OPT_SECONDS) : 0;
@@ -58,6 +65,7 @@ public:
         r.tail->std_threshold = (float) values.number(SPEECH_OPT_TAIL_STD_THRESHOLD);
         r.tail->mean_threshold = (float) values.number(SPEECH_OPT_TAIL_MEAN_THRESHOLD);
         r.progress = [&](double done) { return run.progress(done); };
+        r.stopped = [&] { return run.stopped(); };
         synth_.synthesize(r, resolve_voice(values.string(SPEECH_OPT_VOICE)), [&](const float * samples, size_t n) { return run.audio(samples, n); });
         return SPEECH_STOP_COMPLETE;
     }
@@ -91,7 +99,7 @@ public:
 
 private:
     /** The RF sampler's settings of a request, which the scales, the noise's factor and Sway's coefficient give in float32 as the runtime's tensors take them. */
-    static irodori::Guidance guidance(const RequestValues & values) {
+    irodori::Guidance guidance(const RequestValues & values) const {
         irodori::Guidance g;
         g.text = (float) values.number(SPEECH_OPT_CFG_SCALE_TEXT);
         g.speaker = (float) values.number(SPEECH_OPT_CFG_SCALE_SPEAKER);
@@ -109,7 +117,20 @@ private:
         g.speaker_kv_scale = (float) values.number(SPEECH_OPT_SPEAKER_KV_SCALE);
         g.speaker_kv_min_t = (float) values.number(SPEECH_OPT_SPEAKER_KV_MIN_T);
         g.speaker_kv_layers = (int) values.integer(SPEECH_OPT_SPEAKER_KV_MAX_LAYERS);
-        if (values.has(SPEECH_OPT_CFG_SCALE_INSTRUCTIONS)) g.caption = (float) values.number(SPEECH_OPT_CFG_SCALE_INSTRUCTIONS);
+        if (synth_.has_style()) {
+            g.caption = (float) values.number(SPEECH_OPT_CFG_SCALE_VOICE_CAPTION);
+            g.caption_min_t = values.number(SPEECH_OPT_CFG_MIN_T_VOICE_CAPTION);
+            g.style = (float) values.number(SPEECH_OPT_CFG_SCALE_INSTRUCTIONS);
+            g.style_min_t = values.number(SPEECH_OPT_CFG_MIN_T_INSTRUCTIONS);
+        } else if (values.has(SPEECH_OPT_CFG_SCALE_INSTRUCTIONS)) {
+            // v4 guides by its caption over the text's range.
+            g.caption = (float) values.number(SPEECH_OPT_CFG_SCALE_INSTRUCTIONS);
+            g.caption_min_t = g.min_t;
+        }
+        if (values.has(SPEECH_OPT_CFG_SCALE_TAG)) {
+            g.tag = (float) values.number(SPEECH_OPT_CFG_SCALE_TAG);
+            g.tag_min_t = values.number(SPEECH_OPT_CFG_MIN_T_TAG);
+        }
         return g;
     }
 
@@ -138,18 +159,6 @@ private:
 };
 
 /**
- * The shortest decimal that reads back as `v` in float32, so that a default the model file holds in float32 shows as
- * the official code writes it (0.05, not 0.05000000074505806); the request rounds it back to `v`.
- */
-double shortest(float v) {
-    char text[32];
-    for (int digits = 1;; digits++) {
-        std::snprintf(text, sizeof text, "%.*g", digits, (double) v);
-        if ((float) std::strtod(text, nullptr) == v) return std::strtod(text, nullptr);
-    }
-}
-
-/**
  * The declaration of an option the family computes with as a float32, as the runtime's tensors take it: its range held
  * to the floats, from the smallest normal float where the option is above 0, since Metal's fast math may flush a
  * subnormal one to 0, to the largest, so that a value that would turn into 0 or infinity is out_of_range when the
@@ -168,9 +177,10 @@ OptionSpec float32(OptionSpec s) {
 
 /** The tokens of a text as the synthesis counts them: those of its normalized form, <s> included. */
 struct TokenCounter {
-    explicit TokenCounter(const ModelFile & m) : tokenizer(m) {}
-    size_t count(const std::string & text) const { return tokenizer.encode(irodori::normalize_text(text)).size(); }
+    explicit TokenCounter(const ModelFile & m) : tokenizer(m), normalizer(irodori::normalizer_named(m.str("irodori-tts.text.normalizer"))) {}
+    size_t count(const std::string & text) const { return tokenizer.encode(irodori::normalize_text(text, normalizer)).size(); }
     irodori::Tokenizer tokenizer;
+    irodori::Normalizer normalizer;
 };
 
 }  // namespace
@@ -181,8 +191,10 @@ struct TokenCounter {
  * where the file holds the null speaker; a request otherwise speaks in a voice added since loading. Its one language
  * is checked and not used. It fixes the length before it makes the speech, so it takes seconds and a scale of the
  * predicted length rather than max_seconds. An RF model takes the official runtime's guidance, schedule and scaling of
- * the speaker, which a MeanFlow model folded into its training or ignores and does not take. A file with the caption's
- * encoder takes instructions, the runtime's caption, and an RF one the caption's scale.
+ * the speaker, which a MeanFlow model folded into its training or ignores and does not take. A v4 file with the caption's
+ * encoder takes instructions, the runtime's caption, and an RF one the caption's scale. v5 takes a voice caption for the
+ * voice none and instructions as its style caption, each with its scale and the start of its range, the scale and range
+ * of the guidance by the tags, and the original text of the audio a request continues.
  */
 FamilyInfo describe_irodori_tts(const std::shared_ptr<const ModelFile> & file) {
     const ModelFile & m = *file;
@@ -217,7 +229,8 @@ FamilyInfo describe_irodori_tts(const std::shared_ptr<const ModelFile> & file) {
     const bool rf = m.one_of("irodori-tts.flow", {"meanflow", "rf_velocity"}) == "rf_velocity";
     const std::string s = "irodori-tts.sampler.";
     if (rf) {
-        const std::vector<std::string> modes(std::begin(irodori::kGuidanceModes), std::end(irodori::kGuidanceModes));
+        std::vector<std::string> modes(std::begin(irodori::kGuidanceModes), std::end(irodori::kGuidanceModes));
+        if (!m.boolean(s + "joint_guidance")) modes.erase(modes.begin() + (int) irodori::GuidanceMode::Joint);
         info.options.insert(info.options.end(), {
             float32({SPEECH_OPT_CFG_SCALE_TEXT, false, true, (double) m.f32(s + "cfg_text"), 0, INFINITY}),
             float32({SPEECH_OPT_CFG_SCALE_SPEAKER, false, true, (double) m.f32(s + "cfg_speaker"), 0, INFINITY}),
@@ -237,18 +250,39 @@ FamilyInfo describe_irodori_tts(const std::shared_ptr<const ModelFile> & file) {
     info.options.insert(info.options.end(), {
         {SPEECH_OPT_KEEP_TAIL, false, true, false},
         {SPEECH_OPT_TAIL_WINDOW_SIZE, false, true, (int64_t) m.u32("irodori-tts.tail.window"), 1, (double) longest},
-        float32({SPEECH_OPT_TAIL_STD_THRESHOLD, false, true, shortest(m.f32("irodori-tts.tail.std_threshold")), 0, INFINITY, true}),
-        float32({SPEECH_OPT_TAIL_MEAN_THRESHOLD, false, true, shortest(m.f32("irodori-tts.tail.mean_threshold")), 0, INFINITY, true}),
+        float32({SPEECH_OPT_TAIL_STD_THRESHOLD, false, true, shortest_decimal(m.f32("irodori-tts.tail.std_threshold")), 0, INFINITY, true}),
+        float32({SPEECH_OPT_TAIL_MEAN_THRESHOLD, false, true, shortest_decimal(m.f32("irodori-tts.tail.mean_threshold")), 0, INFINITY, true}),
     });
     if (rf) {
         const int64_t layers = m.u32("irodori-tts.dit.num_layers");
         info.options.insert(info.options.end(), {
             float32({SPEECH_OPT_SPEAKER_KV_SCALE, false, true, 1.0, 0, INFINITY, true}),
-            float32({SPEECH_OPT_SPEAKER_KV_MIN_T, false, true, shortest(m.f32(s + "speaker_kv_min_t")), 0, 1}),
+            float32({SPEECH_OPT_SPEAKER_KV_MIN_T, false, true, shortest_decimal(m.f32(s + "speaker_kv_min_t")), 0, 1}),
             {SPEECH_OPT_SPEAKER_KV_MAX_LAYERS, false, true, layers, 1, (double) layers},
         });
     }
-    if (rf && caption) info.options.push_back(float32({SPEECH_OPT_CFG_SCALE_INSTRUCTIONS, false, true, (double) m.f32(s + "cfg_caption"), 0, INFINITY}));
+    const bool style = m.boolean("irodori-tts.style_condition");
+    if (rf && caption) {
+        info.options.push_back(
+            float32({SPEECH_OPT_CFG_SCALE_INSTRUCTIONS, false, true, (double) m.f32(s + (style ? "cfg_style" : "cfg_caption")), 0, INFINITY}));
+    }
+    if (style) {
+        info.options.push_back({SPEECH_OPT_VOICE_CAPTION, false, true, std::string()});
+        if (rf) {
+            info.options.insert(info.options.end(), {
+                float32({SPEECH_OPT_CFG_SCALE_VOICE_CAPTION, false, true, (double) m.f32(s + "cfg_caption"), 0, INFINITY}),
+                float32({SPEECH_OPT_CFG_MIN_T_VOICE_CAPTION, false, true, shortest_decimal(m.f32(s + "cfg_min_t_caption")), 0, 1}),
+                float32({SPEECH_OPT_CFG_MIN_T_INSTRUCTIONS, false, true, shortest_decimal(m.f32(s + "cfg_min_t_style")), 0, 1}),
+            });
+        }
+    }
+    if (rf && m.boolean("irodori-tts.text.tags")) {
+        info.options.insert(info.options.end(), {
+            float32({SPEECH_OPT_CFG_SCALE_TAG, false, true, (double) m.f32(s + "cfg_tag"), 0, INFINITY}),
+            float32({SPEECH_OPT_CFG_MIN_T_TAG, false, true, shortest_decimal(m.f32(s + "cfg_min_t_tag")), 0, 1}),
+        });
+    }
+    if (m.boolean("irodori-tts.prefix_condition")) info.options.push_back({SPEECH_OPT_ORIGINAL_TEXT, false, true, std::string()});
     const auto counter = std::make_shared<Lazy<TokenCounter>>(file);
     info.count_tokens = [counter](const std::string & text) { return counter->get().count(text); };
     return info;

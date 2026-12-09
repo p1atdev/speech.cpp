@@ -31,7 +31,7 @@ struct CodepointRange {
     uint32_t first, last;
 };
 
-/** What str.lower() makes of a code point alone: `length` code points of kLowercasePool from `offset`. */
+/** What a case mapping makes of a code point alone: `length` code points of its pool (kLowercasePool, kCasefoldPool) from `offset`. */
 struct CaseMapping {
     uint32_t code_point;
     uint32_t offset;
@@ -192,6 +192,21 @@ std::vector<uint32_t> python_lower(const std::vector<uint32_t> & text) {
             continue;
         }
         out.insert(out.end(), kLowercasePool + it->offset, kLowercasePool + it->offset + it->length);
+    }
+    return out;
+}
+
+std::vector<uint32_t> python_casefold(const std::vector<uint32_t> & text) {
+    std::vector<uint32_t> out;
+    out.reserve(text.size());
+    for (uint32_t cp : text) {
+        const auto * end = std::end(kCasefold);
+        const auto * it = std::lower_bound(std::begin(kCasefold), end, cp, [](const CaseMapping & m, uint32_t c) { return m.code_point < c; });
+        if (it == end || it->code_point != cp) {
+            out.push_back(cp);
+            continue;
+        }
+        out.insert(out.end(), kCasefoldPool + it->offset, kCasefoldPool + it->offset + it->length);
     }
     return out;
 }

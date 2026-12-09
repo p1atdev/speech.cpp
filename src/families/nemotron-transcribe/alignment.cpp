@@ -8,6 +8,8 @@
 #include <string>
 #include <tuple>
 
+#include "python-round.h"
+
 // The arithmetic here is NumPy's and PyTorch's, each product and sum rounded on its own: the build compiles this file
 // with floating-point contraction off, so that no compiler fuses one into a multiply-add.
 
@@ -242,28 +244,6 @@ StreamSearch search(const AlignmentInputs & in, int64_t columns, const std::vect
 
 }  // namespace
 
-double round_ms(double x) {
-    // x = m * 2^e exactly; x * 1000 rounded half to even, then divided, which IEEE division rounds once.
-    if (!std::isfinite(x) || x == 0) return x;
-    int e;
-    const double f = std::frexp(std::fabs(x), &e);
-    const uint64_t m = (uint64_t) std::ldexp(f, 53);
-    const int shift = 53 - e;
-    const uint64_t scaled = m * 1000;
-    uint64_t q;
-    if (shift <= 0) {
-        q = scaled << -shift;
-    } else if (shift >= 64) {
-        q = 0;
-    } else {
-        q = scaled >> shift;
-        const uint64_t rest = scaled & ((uint64_t(1) << shift) - 1), half = uint64_t(1) << (shift - 1);
-        if (rest > half || (rest == half && (q & 1))) q++;
-    }
-    const double r = (double) q / 1000.0;
-    return x < 0 ? -r : r;
-}
-
 Aligner::Aligner(const ModelFile & m)
     : speaker_threshold_(m.f32(kKeys + "align.speaker_activity_threshold")),
       speaker_weight_(m.f32(kKeys + "align.speaker_logprob_weight")),
@@ -452,7 +432,7 @@ std::optional<Alignment> Aligner::align(const AlignmentText & text, const Alignm
             w.end = std::max(w.start, std::min(end, w.start + limit));
         }
     }
-    for (const Span & w : out.refined) out.times.push_back({round_ms(w.start), round_ms(w.end)});
+    for (const Span & w : out.refined) out.times.push_back({python_round(w.start, 3), python_round(w.end, 3)});
     return out;
 }
 

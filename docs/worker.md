@@ -33,7 +33,7 @@ The worker serves one synthesis, recognition, enhancement or dialogue model. It 
 ## Start
 
 ```
-out {"type":"ready","protocol":4,"version":"0.12.0","defaults":{"steps":8},"model":{...model information...}}
+out {"type":"ready","protocol":4,"version":"0.15.0","defaults":{"steps":8},"model":{...model information...}}
 out {"type":"fatal","error":{"code":"model_file","option":null,"message":"..."}}
 ```
 
@@ -56,7 +56,7 @@ run. A detection or diarization model is `unsupported`. A request option flag th
 | `type` | Members | Task | Answer |
 |---|---|---|---|
 | `synthesize` | `id`, `text`, option members | synthesis | `progress` and `chunk`s, then one terminal message |
-| `chunk` | `id`, `seq`, `pcm` | recognition, enhancement, dialogue | none of its own; it adds audio to request `id` |
+| `chunk` | `id`, `seq`, `pcm` | recognition, enhancement, dialogue, `irodori-tts-v5` | none of its own; it adds audio to request `id` |
 | `transcribe` | `id`, `sample_rate`, option members | recognition | `progress`, then one terminal message |
 | `enhance` | `id`, `sample_rate`, option members | enhancement | `progress` and `chunk`s, then one terminal message |
 | `dialogue` | `id`, `sample_rate`, option members | dialogue | a `chunk` for each frame, then one terminal message |
@@ -68,10 +68,11 @@ run. A detection or diarization model is `unsupported`. A request option flag th
 
 - `id` is a non-empty string, unique among the requests that have not had their terminal message.
 - A recognition request is its `chunk` lines, `seq` 0, 1, 2 … in order, then its `transcribe` line, which makes it
-  complete. An enhancement request is its `chunk` lines, then its `enhance` line. The chunks of several requests may
-  interleave.
-- `sample_rate` is the rate of the chunks' audio: any rate for a recognition or a conversation, which the library
-  resamples, and a rate the model takes for an enhancement (8000 to 48000 Hz for `re-use`), unless its `bwe` resamples
+  complete. An enhancement request is its `chunk` lines, then its `enhance` line. A synthesis that continues speech, on a
+  model that takes `original_text`, is the chunks of that speech, then its `synthesize` line with `sample_rate` and the
+  speech's text as `original_text`. The chunks of several requests may interleave.
+- `sample_rate` is the rate of the chunks' audio: any rate for a recognition, a synthesis or a conversation, which the
+  library resamples, and a rate the model takes for an enhancement (8000 to 48000 Hz for `re-use`), unless its `bwe` resamples
   it.
 - A conversation is its `dialogue` line, its `chunk` lines and its `hang_up`. The `dialogue` line starts it when its turn
   comes and sends the model's first frame before any audio. The `chunk` lines, `seq` 0, 1, 2 … in order and of any
@@ -91,8 +92,8 @@ run. A detection or diarization model is `unsupported`. A request option flag th
   at the next point where its work can stop and ends with `cancelled`, a conversation at its next frame. `add_voice`
   cannot be stopped once it runs. A cancel of an id that no request in flight has is ignored.
 - Once a request has had its `error` or `cancelled` while it collected chunks, its later `chunk` lines are dropped up to
-  and including its `transcribe` or `enhance` line, which frees its id, or until a chunk 0 under its id starts a new
-  request. A caller that cancels need not send the `transcribe` or `enhance`.
+  and including its `transcribe`, `enhance` or `synthesize` line, which frees its id, or until a chunk 0 under its id
+  starts a new request. A caller that cancels need not send that line.
 - Once a conversation has had its `error` or `cancelled` before its `hang_up`, its later `chunk` lines are dropped up to
   and including its `hang_up`, or until a `dialogue` line starts a new conversation under its id.
 
@@ -144,7 +145,8 @@ out {"type":"cancelled","id":"a"}
   no string `id`, a `cancel` or a `hang_up` with a member it does not have, a line that starts a request under an `id`
   already in flight, or a `chunk` or a `hang_up` for no conversation in flight.
 - A request of another task is `unsupported` with the option `type`: a `synthesize`, `transcribe`, `enhance` or
-  `dialogue` to a model of another task, a `chunk` to a synthesis model (whose later lines are dropped), and a
+  `dialogue` to a model of another task, a `chunk` to a synthesis model that continues no speech (whose later lines are
+  dropped), and a
   `hang_up` to a model of another task, without `id`.
 - A member the type does not have is `invalid_argument` with that member as `option`. Option values are checked by the
   library when the request runs, so their errors are the C API's.
@@ -152,11 +154,15 @@ out {"type":"cancelled","id":"a"}
 ## What each model does
 
 - **Qwen3-TTS** passes audio as it makes it, from the first 0.08 s, at 24 kHz. A cancel takes effect at the next chunk.
-- **Irodori-TTS** makes a request's whole speech before it passes any, then passes it as the codec decodes it, at 48 kHz.
-  A request should be one sentence: the first audio waits for the whole text. A text it predicts to last over 30 s is
+- **Irodori-TTS v4** (`irodori-tts-mf`, `irodori-tts`, `irodori-tts-large`) makes a request's whole speech before it
+  passes any, then passes it as the codec decodes it, at 48 kHz. A request should be one sentence: the first audio waits
+  for the whole text. A text it predicts to last over 30 s is
   cut after its sentences, or after its commas, or at its spaces, and spoken in pieces as `speech tts` speaks it, with
   0.9 s of silence after each sentence. A text with no place to cut is refused, naming it. A cancel takes effect at the
   next sampler step or piece of audio.
+- **Irodori-TTS v5** (`irodori-tts-v5`) makes a text's first sentence before it passes any audio, then the rest as
+  speech that continues it, so a request may be a paragraph. It continues the speech of chunks sent before the
+  `synthesize`. A cancel takes effect at the next sampler step or piece of audio.
 - **ReazonSpeech**, **Parakeet**, **Haas** and **Nemotron 3.5 ASR Streaming** recognize a request's audio at once. A
   cancel takes effect before or after the encoder, or during the decoding. ReazonSpeech, Parakeet and Haas lose whole
   sentences of a stretch that holds several, so a request to them should be one utterance.

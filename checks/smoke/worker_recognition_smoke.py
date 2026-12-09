@@ -266,6 +266,16 @@ w.send(chunks("u", short_pcm)[0])
 w.error_without_id("invalid_argument", "id")
 w.terminal("u", "end")
 print("a second transcribe and a chunk of a request that waits: errors without an id; the request answered")
+# A synthesize under the id of a request collecting chunks starts another request under an id in flight: a recognition
+# model continues no speech with chunks.
+w.expect("s")
+for chunk in chunks("s", short_pcm):
+    w.send(chunk)
+w.send({"type": "synthesize", "id": "s", "text": "あ。", "voice": "x"})
+w.error_without_id("invalid_argument", "id")
+w.send({"type": "transcribe", "id": "s", "sample_rate": rate})
+assert w.terminal("s", "end")["text"] == short_text
+print("a synthesize under the id of a request collecting chunks: an error without an id; the request answered once")
 for line in ["this is not JSON", '{"type": "chunk", "seq": 0, "pcm": ""}']:
     w.send_line(line)
     m = w.error_without_id()
